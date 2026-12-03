@@ -14,6 +14,7 @@
   <ItemGroup>
     <None Include="Dictionaries\*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="OcrWorker\rapidocr_worker.py" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="OcrWorker\models\*.onnx" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

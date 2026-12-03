@@ -11,49 +11,72 @@ from rapidocr_onnxruntime import RapidOCR
 
 
 MAX_CROP_CACHE = 800
+ROI_MARGIN = 20
+FIXED_ROI_W = 320
+FIXED_ROI_H = 256
+FULL_SYNC_EVERY_N = 15
 
 
 def init_engine():
-    # 实测 4 线程在 CPU 上缓存争用最小、综合速度最快
     threads = min(4, max(2, (os.cpu_count() or 4) // 2))
-    return RapidOCR(
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    en_rec_path = os.path.join(script_dir, "models", "en_PP-OCRv4_rec_infer.onnx")
+
+    kwargs = dict(
         use_angle_cls=False,
         det_limit_side_len=640,
         det_thresh=0.25,
         det_box_thresh=0.45,
         det_unclip_ratio=1.6,
         text_score=0.45,
-        rec_batch_num=12,
+        rec_batch_num=16,
         intra_op_num_threads=threads,
         inter_op_num_threads=1,
     )
 
+    using_en = False
+    if os.path.isfile(en_rec_path):
+        kwargs["rec_model_path"] = en_rec_path
+        using_en = True
+
+    return RapidOCR(**kwargs), using_en
+
 
 def hash_crop(crop_img):
-    # 把裁剪图缩到极小尺寸做快速 MD5，屏蔽微弱像素抖动，耗时 < 0.05ms
     small = cv2.resize(crop_img, (24, 12), interpolation=cv2.INTER_AREA)
-    # 量化到 16 级灰度/色彩，抗轻微渲染闪烁
     quantized = (small >> 4).tobytes()
     return hashlib.md5(quantized).digest()
 
 
-class IncrementalRapidOcr:
-    def __init__(self):
-        self.engine = init_engine()
-        self.crop_cache: OrderedDict[bytes, tuple[str, float]] = OrderedDict()
+def boxes_overlap(ax0, ay0, ax1, ay1, bx0, by0, bx1, by1):
+    return not (ax1 <= bx0 or ax0 >= bx1 or ay1 <= by0 or ay0 >= by1)
 
-    def recognize(self, img_bgr):
-        dt_boxes, _ = self.engine.text_det(img_bgr)
+
+class FastEnglishIncrementalOcr:
+    def __init__(self):
+        self.engine, self.using_en = init_engine()
+        self.crop_cache: OrderedDict[bytes, tuple[str, float]] = OrderedDict()
+        self.prev_bgr = None
+        self.prev_items = []
+        self.roi_streak = 0
+        self._fixed_roi_canvas = np.zeros((FIXED_ROI_H, FIXED_ROI_W, 3), dtype=np.uint8)
+        # 预热固定尺寸 ROI 画布，避免首次局部检测触发 ONNX 动态 shape 重建
+        try:
+            self.engine.text_det(self._fixed_roi_canvas)
+        except Exception:
+            pass
+
+    def _detect_and_recognize_region(self, region_bgr, offset_x=0, offset_y=0):
+        dt_boxes, _ = self.engine.text_det(region_bgr)
         if dt_boxes is None or len(dt_boxes) == 0:
             return []
 
         items = []
-        pending_indices = []
         pending_crops = []
         pending_keys = []
         pending_meta = []
 
-        h_img, w_img = img_bgr.shape[:2]
+        h_img, w_img = region_bgr.shape[:2]
 
         for box in dt_boxes:
             xs = [float(p[0]) for p in box]
@@ -63,7 +86,7 @@ class IncrementalRapidOcr:
             bw = max(1.0, max_x - min_x)
             bh = max(1.0, max_y - min_y)
 
-            # 跳过明显是聊天栏超长句子/URL 的极宽细长条（极耗 rec 且无需翻译）
+            # 跳过聊天框超长 URL/长句
             if bw > 340 and (bw / bh) > 15.0:
                 continue
 
@@ -74,7 +97,7 @@ class IncrementalRapidOcr:
             if x1 <= x0 + 1 or y1 <= y0 + 1:
                 continue
 
-            crop = img_bgr[y0:y1, x0:x1]
+            crop = region_bgr[y0:y1, x0:x1]
             if crop.size == 0:
                 continue
 
@@ -85,20 +108,18 @@ class IncrementalRapidOcr:
                 text, score = cached
                 if text and score >= 0.45:
                     items.append({
-                        "x": min_x,
-                        "y": min_y,
+                        "x": min_x + offset_x,
+                        "y": min_y + offset_y,
                         "w": bw,
                         "h": bh,
                         "text": text,
                         "score": score,
                     })
             else:
-                pending_indices.append(len(pending_crops))
                 pending_crops.append(crop)
                 pending_keys.append(key)
-                pending_meta.append((min_x, min_y, bw, bh))
+                pending_meta.append((min_x + offset_x, min_y + offset_y, bw, bh))
 
-        # 仅对未命中缓存的新文本框批量执行 rec 识别
         if pending_crops:
             rec_res, _ = self.engine.text_rec(pending_crops)
             if rec_res:
@@ -111,16 +132,85 @@ class IncrementalRapidOcr:
                         self.crop_cache.popitem(last=False)
 
                     if clean_text and fscore >= 0.45:
-                        min_x, min_y, bw, bh = pending_meta[i]
+                        gx, gy, bw, bh = pending_meta[i]
                         items.append({
-                            "x": min_x,
-                            "y": min_y,
+                            "x": gx,
+                            "y": gy,
                             "w": bw,
                             "h": bh,
                             "text": clean_text,
                             "score": fscore,
                         })
 
+        return items
+
+    def _compute_dirty_roi(self, curr_bgr, prev_bgr):
+        # 缩小 2 倍做极速像素差分，耗时 < 2ms
+        h, w = curr_bgr.shape[:2]
+        small_w, small_h = max(1, w // 2), max(1, h // 2)
+        s_curr = cv2.resize(curr_bgr, (small_w, small_h), interpolation=cv2.INTER_NEAREST)
+        s_prev = cv2.resize(prev_bgr, (small_w, small_h), interpolation=cv2.INTER_NEAREST)
+
+        diff = cv2.absdiff(s_curr, s_prev)
+        diff_gray = np.max(diff, axis=2)
+        ys, xs = np.where(diff_gray > 20)
+        if xs.size == 0:
+            return None  # 画面无实质变化
+
+        rx0 = max(0, int(xs.min()) * 2 - ROI_MARGIN)
+        ry0 = max(0, int(ys.min()) * 2 - ROI_MARGIN)
+        rx1 = min(w, int(xs.max()) * 2 + 2 + ROI_MARGIN)
+        ry1 = min(h, int(ys.max()) * 2 + 2 + ROI_MARGIN)
+        return (rx0, ry0, rx1, ry1)
+
+    def recognize(self, img_bgr):
+        h, w = img_bgr.shape[:2]
+
+        # 尝试局部 ROI 增量检测
+        if (
+            self.prev_bgr is not None
+            and self.prev_bgr.shape == img_bgr.shape
+            and self.roi_streak < FULL_SYNC_EVERY_N
+        ):
+            roi = self._compute_dirty_roi(img_bgr, self.prev_bgr)
+            if roi is None:
+                return self.prev_items
+
+            rx0, ry0, rx1, ry1 = roi
+            rw = rx1 - rx0
+            rh = ry1 - ry0
+
+            # 只要局部变化区域能放进固定 320x256 画布，就走固定 shape 极速通道 (~107ms det)
+            if 16 <= rw <= FIXED_ROI_W and 16 <= rh <= FIXED_ROI_H:
+                self._fixed_roi_canvas.fill(0)
+                self._fixed_roi_canvas[:rh, :rw] = img_bgr[ry0:ry1, rx0:rx1]
+                new_items = self._detect_and_recognize_region(
+                    self._fixed_roi_canvas, offset_x=rx0, offset_y=ry0
+                )
+                # 仅保留位于有效 ROI 区域内的检测框
+                new_items = [
+                    it for it in new_items
+                    if it["x"] < rx1 and it["y"] < ry1
+                ]
+
+                kept = [
+                    it for it in self.prev_items
+                    if not boxes_overlap(
+                        it["x"], it["y"], it["x"] + it["w"], it["y"] + it["h"],
+                        rx0, ry0, rx1, ry1
+                    )
+                ]
+                merged = kept + new_items
+                self.prev_bgr = img_bgr.copy()
+                self.prev_items = merged
+                self.roi_streak += 1
+                return merged
+
+        # 全屏识别
+        items = self._detect_and_recognize_region(img_bgr, offset_x=0, offset_y=0)
+        self.prev_bgr = img_bgr.copy()
+        self.prev_items = items
+        self.roi_streak = 0
         return items
 
 
@@ -136,24 +226,34 @@ def read_exact(stream, n):
 
 def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "--test":
-        ocr = IncrementalRapidOcr()
+        ocr = FastEnglishIncrementalOcr()
         img = cv2.imread(sys.argv[2])
-        # 第 1 帧（冷启动，全量识别）
+        crop = img[30:550, 220:880]
+
         t0 = time.perf_counter()
-        items1 = ocr.recognize(img)
+        items1 = ocr.recognize(crop)
         dt1 = (time.perf_counter() - t0) * 1000.0
-        # 第 2 帧（命中文本框缓存，模拟菜单微调/角色移动）
+
+        # 模拟打开一个局部小弹窗（修改中间 220x180 区域触发局部 ROI Diff）
+        crop2 = crop.copy()
+        crop2[150:330, 180:400] = cv2.bitwise_not(crop2[150:330, 180:400])
         t1 = time.perf_counter()
-        items2 = ocr.recognize(img)
+        items2 = ocr.recognize(crop2)
         dt2 = (time.perf_counter() - t1) * 1000.0
-        print(f"Frame1 (cold): {dt1:.0f} ms ({len(items1)} boxes) | Frame2 (cached): {dt2:.0f} ms ({len(items2)} boxes)")
+
+        print(f"Using en_PP-OCRv4: {ocr.using_en}")
+        print(f"Frame1 (full cold): {dt1:.0f} ms ({len(items1)} boxes)")
+        print(f"Frame2 (ROI diff):  {dt2:.0f} ms ({len(items2)} boxes)")
+        for it in items1[:15]:
+            print(f"  [{it['score']:.2f}] {it['text']}")
         return
 
-    ocr = IncrementalRapidOcr()
+    ocr = FastEnglishIncrementalOcr()
     stdin = sys.stdin.buffer
     stdout = sys.stdout
 
-    stdout.write('{"ready":true,"engine":"RapidOCR PP-OCRv4 (增量加速)"}\n')
+    label = "RapidOCR EN-v4 (ROI极速)" if ocr.using_en else "RapidOCR v4 (ROI加速)"
+    stdout.write(json.dumps({"ready": True, "engine": label}, ensure_ascii=False) + "\n")
     stdout.flush()
 
     while True:
