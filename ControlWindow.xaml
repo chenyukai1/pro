@@ -1,0 +1,149 @@
+<Window x:Class="PROChineseOverlay.ControlWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="PRO 悬浮汉化助手"
+        Width="340"
+        SizeToContent="Height"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ResizeMode="NoResize"
+        WindowStartupLocation="Manual"
+        Left="36"
+        Top="36">
+    <Border Background="#EB121722"
+            BorderBrush="#6658A6FF"
+            BorderThickness="1"
+            CornerRadius="10"
+            Padding="12">
+        <StackPanel>
+            <!-- 标题栏（可拖拽） -->
+            <Grid MouseLeftButtonDown="TitleBar_MouseLeftButtonDown" Background="Transparent" Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Ellipse x:Name="StatusDot" Width="8" Height="8" Fill="#F59E0B" Margin="0,0,7,0" />
+                    <TextBlock Text="PRO 实时悬浮汉化助手"
+                               Foreground="#F1F5F9"
+                               FontFamily="Microsoft YaHei UI"
+                               FontSize="13"
+                               FontWeight="Bold" />
+                </StackPanel>
+                <Button Grid.Column="1"
+                        Content="✕"
+                        Width="24" Height="22"
+                        Background="Transparent"
+                        Foreground="#94A3B8"
+                        BorderThickness="0"
+                        Cursor="Hand"
+                        Click="ExitButton_Click" />
+            </Grid>
+
+            <!-- 状态行 -->
+            <Border Background="#1E293B" CornerRadius="6" Padding="8,6" Margin="0,0,0,8">
+                <StackPanel>
+                    <TextBlock x:Name="StatusText"
+                               Text="等待 PROClient.exe 启动..."
+                               Foreground="#E2E8F0"
+                               FontFamily="Microsoft YaHei UI"
+                               FontSize="11.5"
+                               TextWrapping="Wrap" />
+                    <TextBlock x:Name="PerfText"
+                               Text="词典加载中..."
+                               Foreground="#94A3B8"
+                               FontFamily="Microsoft YaHei UI"
+                               FontSize="10.5"
+                               Margin="0,3,0,0" />
+                </StackPanel>
+            </Border>
+
+            <!-- 主控制按钮 -->
+            <UniformGrid Columns="3" Margin="0,0,0,8">
+                <Button x:Name="ToggleButton"
+                        Content="⏸ 暂停 (F8)"
+                        Height="28"
+                        Margin="0,0,4,0"
+                        Background="#2563EB"
+                        Foreground="White"
+                        BorderThickness="0"
+                        FontFamily="Microsoft YaHei UI"
+                        FontSize="11"
+                        Cursor="Hand"
+                        Click="ToggleButton_Click" />
+                <Button Content="🔄 重载 (F9)"
+                        Height="28"
+                        Margin="2,0,2,0"
+                        Background="#334155"
+                        Foreground="#F1F5F9"
+                        BorderThickness="0"
+                        FontFamily="Microsoft YaHei UI"
+                        FontSize="11"
+                        Cursor="Hand"
+                        Click="ReloadButton_Click" />
+                <Button Content="⚡ 刷新 (F10)"
+                        Height="28"
+                        Margin="4,0,0,0"
+                        Background="#334155"
+                        Foreground="#F1F5F9"
+                        BorderThickness="0"
+                        FontFamily="Microsoft YaHei UI"
+                        FontSize="11"
+                        Cursor="Hand"
+                        Click="RefreshButton_Click" />
+            </UniformGrid>
+
+            <!-- 参数调节 -->
+            <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="引擎:" Foreground="#CBD5E1" FontSize="11" VerticalAlignment="Center" Margin="0,0,4,0" />
+                <ComboBox x:Name="EngineBox" Grid.Column="1" Height="24" FontSize="11" Margin="0,0,8,0"
+                          SelectedIndex="0" SelectionChanged="EngineBox_SelectionChanged">
+                    <ComboBoxItem Content="RapidOCR v4 (高精度)" Tag="rapid" />
+                    <ComboBoxItem Content="Windows OCR (极速)" Tag="winrt" />
+                </ComboBox>
+
+                <TextBlock Grid.Column="2" Text="频率:" Foreground="#CBD5E1" FontSize="11" VerticalAlignment="Center" Margin="0,0,4,0" />
+                <ComboBox x:Name="IntervalBox" Grid.Column="3" Height="24" FontSize="11"
+                          SelectedIndex="1" SelectionChanged="IntervalBox_SelectionChanged">
+                    <ComboBoxItem Content="200ms (极速)" Tag="200" />
+                    <ComboBoxItem Content="350ms (推荐)" Tag="350" />
+                    <ComboBoxItem Content="600ms (省电)" Tag="600" />
+                </ComboBox>
+            </Grid>
+
+            <!-- 底部功能行 -->
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <CheckBox x:Name="OnlyWhenFocusedCheck"
+                          Content="仅游戏在前台时显示浮层"
+                          IsChecked="True"
+                          Foreground="#CBD5E1"
+                          FontFamily="Microsoft YaHei UI"
+                          FontSize="11"
+                          VerticalAlignment="Center" />
+                <Button Grid.Column="1"
+                        Content="📂 词典目录"
+                        Padding="8,3"
+                        Background="#1E293B"
+                        Foreground="#93C5FD"
+                        BorderBrush="#334155"
+                        BorderThickness="1"
+                        FontFamily="Microsoft YaHei UI"
+                        FontSize="11"
+                        Cursor="Hand"
+                        Click="OpenDictButton_Click" />
+            </Grid>
+        </StackPanel>
+    </Border>
+</Window>

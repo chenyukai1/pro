@@ -1,0 +1,14 @@
+bin/
+obj/
+.nuget/
+.vs/
+*.user
+*.suo
+*.pdb
+*.log
+__pycache__/
+*.pyc
+Dictionaries/untranslated.txt
+dist/
+build/
+*.spec

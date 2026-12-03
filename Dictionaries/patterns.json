@@ -1,0 +1,106 @@
+[
+  {
+    "pattern": "^Wild\\s+(.+?)\\s+appeared!$",
+    "replacement": "野生的 $1 出现了！"
+  },
+  {
+    "pattern": "^Go!\\s+(.+?)!$",
+    "replacement": "去吧！$1！"
+  },
+  {
+    "pattern": "^Come back,\\s+(.+?)!$",
+    "replacement": "回来吧，$1！"
+  },
+  {
+    "pattern": "^(.+?)\\s+used\\s+(.+?)!$",
+    "replacement": "$1 使用了 $2！"
+  },
+  {
+    "pattern": "^The opposing\\s+(.+?)\\s+used\\s+(.+?)!$",
+    "replacement": "对手的 $1 使用了 $2！"
+  },
+  {
+    "pattern": "^(.+?)\\s+fainted!$",
+    "replacement": "$1 倒下了！"
+  },
+  {
+    "pattern": "^The opposing\\s+(.+?)\\s+fainted!$",
+    "replacement": "对手的 $1 倒下了！"
+  },
+  {
+    "pattern": "^(.+?)\\s+gained\\s+(\\d+)\\s+EXP\\.?\\s*Points?!$",
+    "replacement": "$1 获得了 $2 点经验值！"
+  },
+  {
+    "pattern": "^(.+?)\\s+grew to Lv\\.?\\s*(\\d+)!$",
+    "replacement": "$1 升到了 Lv.$2！"
+  },
+  {
+    "pattern": "^Gotcha!\\s+(.+?)\\s+was caught!$",
+    "replacement": "太好了！成功收服了 $1！"
+  },
+  {
+    "pattern": "^(.+?)\\s+broke free!$",
+    "replacement": "$1 挣脱了！"
+  },
+  {
+    "pattern": "^What will\\s+(.+?)\\s+do\\?$",
+    "replacement": "$1 要做什么？"
+  },
+  {
+    "pattern": "^(.+?)\\s+was poisoned!$",
+    "replacement": "$1 中毒了！"
+  },
+  {
+    "pattern": "^(.+?)\\s+was badly poisoned!$",
+    "replacement": "$1 中了剧毒！"
+  },
+  {
+    "pattern": "^(.+?)\\s+was burned!$",
+    "replacement": "$1 灼伤了！"
+  },
+  {
+    "pattern": "^(.+?)\\s+is paralyzed!$",
+    "replacement": "$1 麻痹了！"
+  },
+  {
+    "pattern": "^(.+?)\\s+fell asleep!$",
+    "replacement": "$1 睡着了！"
+  },
+  {
+    "pattern": "^(.+?)\\s+was frozen solid!$",
+    "replacement": "$1 冻住了！"
+  },
+  {
+    "pattern": "^(.+?)\\s+became confused!$",
+    "replacement": "$1 混乱了！"
+  },
+  {
+    "pattern": "^(.+?)\\s+flinched!$",
+    "replacement": "$1 畏缩了！"
+  },
+  {
+    "pattern": "^(.+?)\\s+missed!$",
+    "replacement": "$1 的攻击没有命中！"
+  },
+  {
+    "pattern": "^(.+?)\\s+avoided the attack!$",
+    "replacement": "$1 避开了攻击！"
+  },
+  {
+    "pattern": "^Lv\\.?\\s*(\\d+)$",
+    "replacement": "Lv.$1"
+  },
+  {
+    "pattern": "^Level\\s+(\\d+)$",
+    "replacement": "等级 $1"
+  },
+  {
+    "pattern": "^Box\\s+(\\d+)$",
+    "replacement": "箱子 $1"
+  },
+  {
+    "pattern": "^Route\\s+(\\d+)$",
+    "replacement": "$1号道路"
+  }
+]
