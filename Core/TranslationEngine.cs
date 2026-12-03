@@ -51,6 +51,15 @@ public sealed class TranslationEngine
     private Regex? _termBoundaryRegex;
     private string _untranslatedPath = string.Empty;
 
+    private static readonly string[] NatureKeys =
+    {
+        "Hardy", "Lonely", "Brave", "Adamant", "Naughty",
+        "Bold", "Docile", "Relaxed", "Impish", "Lax",
+        "Timid", "Hasty", "Serious", "Jolly", "Naive",
+        "Modest", "Mild", "Quiet", "Bashful", "Rash",
+        "Calm", "Gentle", "Sassy", "Careful", "Quirky"
+    };
+
     private static readonly char[] OcrNoiseChars =
     {
         ' ', '\t', '\r', '\n', ':', '：', ',', '，', '.', '。', ';', '；',
@@ -68,6 +77,7 @@ public sealed class TranslationEngine
         var pokemon = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var moves = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var items = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var abilities = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var terms = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var patterns = new List<PatternRule>();
 
@@ -77,6 +87,7 @@ public sealed class TranslationEngine
             LoadMapFile(Path.Combine(dictionaryRoot, "pokemon.json"), pokemon);
             LoadMapFile(Path.Combine(dictionaryRoot, "moves.json"), moves);
             LoadMapFile(Path.Combine(dictionaryRoot, "items.json"), items);
+            LoadMapFile(Path.Combine(dictionaryRoot, "abilities.json"), abilities);
 
             var customPath = Path.Combine(dictionaryRoot, "custom.json");
             if (File.Exists(customPath))
@@ -87,6 +98,13 @@ public sealed class TranslationEngine
             MergeInto(pokemon, terms);
             MergeInto(moves, terms);
             MergeInto(items, terms);
+            MergeInto(abilities, terms);
+            // 将 25 种性格也加入词边界术语表，避免与相邻的 "XP" 拼在同一行时漏译
+            foreach (var nature in NatureKeys)
+            {
+                if (menus.TryGetValue(nature, out var zh))
+                    terms[nature] = zh;
+            }
             LoadPatternsFile(Path.Combine(dictionaryRoot, "patterns.json"), patterns);
         }
 
@@ -161,7 +179,7 @@ public sealed class TranslationEngine
             Menus = menus.Count,
             Pokemon = pokemon.Count,
             Moves = moves.Count,
-            Items = items.Count,
+            Items = items.Count + abilities.Count,
             Patterns = compiledPatterns.Count
         };
         return Stats;

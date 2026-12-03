@@ -274,5 +274,15 @@
   "Press Enter to chat": "按回车键聊天",
   "Latest News": "最新公告",
   "Login Silver": "登录白银服",
-  "Login Gold": "登录黄金服"
+  "Login Gold": "登录黄金服",
+  "Current": "当前",
+  "Till Next": "升级还需",
+  "ATK": "攻击",
+  "DEF": "防御",
+  "SPD": "速度",
+  "SPATK": "特攻",
+  "SPDEF": "特防",
+  "SP.ATK": "特攻",
+  "SP.DEF": "特防",
+  "copy": "复制"
 }
