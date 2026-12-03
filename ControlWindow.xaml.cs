@@ -18,6 +18,7 @@ public partial class ControlWindow : Window
     private readonly TranslationEngine _engine = new();
     private readonly ScreenOcrService _ocrService = new();
     private readonly DispatcherTimer _scanTimer = new();
+    private readonly DispatcherTimer _syncTimer = new();
     private readonly DispatcherTimer _hotkeyTimer = new();
     private readonly string _dictionaryDir;
 
@@ -26,6 +27,7 @@ public partial class ControlWindow : Window
     private bool _forceNextRefresh;
     private double _upscaleFactor = 0; // 0 = 自动（小窗 2.5x，中窗 2.0x，大窗 1.5x）
     private IntPtr _gameHwnd = IntPtr.Zero;
+    private NativeMethods.RECT _lastClientRect;
 
     private bool _f8Down;
     private bool _f9Down;
@@ -40,6 +42,11 @@ public partial class ControlWindow : Window
 
         _scanTimer.Interval = TimeSpan.FromMilliseconds(350);
         _scanTimer.Tick += ScanTimer_Tick;
+
+        // 独立 60Hz 窗口位置同步定时器：不受 OCR 耗时阻塞，拖动游戏窗口时浮层零延迟紧贴跟随
+        _syncTimer.Interval = TimeSpan.FromMilliseconds(16);
+        _syncTimer.Tick += SyncTimer_Tick;
+        _syncTimer.Start();
 
         Loaded += async (_, _) =>
         {
@@ -56,6 +63,7 @@ public partial class ControlWindow : Window
         Closed += (_, _) =>
         {
             _scanTimer.Stop();
+            _syncTimer.Stop();
             _hotkeyTimer.Stop();
             _ocrService.Dispose();
             _overlayWindow.Close();
@@ -74,6 +82,48 @@ public partial class ControlWindow : Window
     {
         var stats = _engine.Stats;
         PerfText.Text = $"词典 {stats.Total} 条 (菜单{stats.Menus}/精灵{stats.Pokemon}/技能{stats.Moves}/道具{stats.Items}) | {_ocrService.ActiveEngineDisplayName}";
+    }
+
+    private void SyncTimer_Tick(object? sender, EventArgs e)
+    {
+        if (!_isEnabled || _gameHwnd == IntPtr.Zero)
+            return;
+
+        if (!NativeMethods.TryGetClientScreenRect(_gameHwnd, out var rect))
+        {
+            HideOverlay();
+            return;
+        }
+
+        if (OnlyWhenFocusedCheck.IsChecked == true)
+        {
+            var fg = NativeMethods.GetForegroundWindow();
+            var ctrlHwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            if (fg != _gameHwnd && fg != ctrlHwnd)
+            {
+                HideOverlay();
+                return;
+            }
+        }
+
+        bool moved = rect.Left != _lastClientRect.Left || rect.Top != _lastClientRect.Top;
+        bool resized = rect.Width != _lastClientRect.Width || rect.Height != _lastClientRect.Height;
+
+        if (moved || resized)
+        {
+            _lastClientRect = rect;
+            if (_overlayWindow.IsVisible)
+            {
+                _overlayWindow.SyncBounds(rect);
+                if (resized)
+                {
+                    // 窗口大小改变时，清空旧比例标签并立即重新识别
+                    _overlayWindow.ClearLabels();
+                    _ocrService.InvalidateFrameCache();
+                    _forceNextRefresh = true;
+                }
+            }
+        }
     }
 
     private async void ScanTimer_Tick(object? sender, EventArgs e)
