@@ -16,6 +16,7 @@ public static class NativeMethods
     public const int BI_RGB = 0;
     public const int DIB_RGB_COLORS = 0;
 
+    public const int VK_LBUTTON = 0x01;
     public const int VK_F8 = 0x77;
     public const int VK_F9 = 0x78;
     public const int VK_F10 = 0x79;
@@ -88,6 +89,9 @@ public static class NativeMethods
 
     [DllImport("user32.dll")]
     public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+
+    [DllImport("user32.dll")]
+    public static extern bool GetCursorPos(out POINT lpPoint);
 
     [DllImport("user32.dll")]
     public static extern short GetAsyncKeyState(int vKey);

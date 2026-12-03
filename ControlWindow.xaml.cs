@@ -29,6 +29,11 @@ public partial class ControlWindow : Window
     private IntPtr _gameHwnd = IntPtr.Zero;
     private NativeMethods.RECT _lastClientRect;
 
+    // 游戏内左键拖拽状态（拖动精灵信息窗/背包等内部弹窗时隐藏旧标签，松手瞬间重绘）
+    private bool _lButtonDownInGame;
+    private bool _isInGameDragging;
+    private NativeMethods.POINT _dragStartPos;
+
     private bool _f8Down;
     private bool _f9Down;
     private bool _f10Down;
@@ -124,11 +129,53 @@ public partial class ControlWindow : Window
                 }
             }
         }
+
+        // 检测游戏内部窗口拖拽（仅当光标在游戏客户区内按住左键且移动超过 8px 时触发）
+        bool lDown = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) != 0;
+        if (lDown)
+        {
+            if (NativeMethods.GetCursorPos(out var pt))
+            {
+                bool insideGame =
+                    pt.X >= rect.Left && pt.X <= rect.Right &&
+                    pt.Y >= rect.Top && pt.Y <= rect.Bottom;
+
+                if (!_lButtonDownInGame)
+                {
+                    if (insideGame)
+                    {
+                        _lButtonDownInGame = true;
+                        _dragStartPos = pt;
+                    }
+                }
+                else if (!_isInGameDragging)
+                {
+                    int dx = Math.Abs(pt.X - _dragStartPos.X);
+                    int dy = Math.Abs(pt.Y - _dragStartPos.Y);
+                    if (dx >= 8 || dy >= 8)
+                    {
+                        _isInGameDragging = true;
+                        _overlayWindow.ClearLabels();
+                    }
+                }
+            }
+        }
+        else if (_lButtonDownInGame)
+        {
+            _lButtonDownInGame = false;
+            if (_isInGameDragging)
+            {
+                _isInGameDragging = false;
+                // 松开左键瞬间立即强制刷新，在新位置贴出中文
+                _ocrService.InvalidateFrameCache();
+                _forceNextRefresh = true;
+            }
+        }
     }
 
     private async void ScanTimer_Tick(object? sender, EventArgs e)
     {
-        if (_isBusy) return;
+        if (_isBusy || _isInGameDragging) return;
 
         if (!_isEnabled)
         {
@@ -188,7 +235,7 @@ public partial class ControlWindow : Window
 
             StatusDot.Fill = new SolidColorBrush(Color.FromRgb(34, 197, 94));
 
-            if (!result.SkippedUnchanged)
+            if (!result.SkippedUnchanged && !_isInGameDragging)
             {
                 _overlayWindow.RenderItems(result.Items);
                 StatusText.Text = $"已附着 PROClient | 命中 {result.Items.Count} 处 | 耗时 {result.ElapsedMs} ms";
