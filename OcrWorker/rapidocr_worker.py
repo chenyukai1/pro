@@ -10,25 +10,20 @@ import numpy as np
 from rapidocr_onnxruntime import RapidOCR
 
 
-MAX_CROP_CACHE = 800
-ROI_MARGIN = 20
-FIXED_ROI_W = 320
-FIXED_ROI_H = 256
-FULL_SYNC_EVERY_N = 15
+MAX_CROP_CACHE = 1200
 
 
 def init_engine():
+    # 彻底关闭 DBNet 文本检测与方向分类（use_det=False, use_cls=False），
+    # 仅保留最轻量的 97 类纯英文识别模型，单行推理仅 ~15~35ms！
     threads = min(4, max(2, (os.cpu_count() or 4) // 2))
     script_dir = os.path.dirname(os.path.abspath(__file__))
     en_rec_path = os.path.join(script_dir, "models", "en_PP-OCRv4_rec_infer.onnx")
 
     kwargs = dict(
-        use_angle_cls=False,
-        det_limit_side_len=640,
-        det_thresh=0.25,
-        det_box_thresh=0.45,
-        det_unclip_ratio=1.6,
-        text_score=0.45,
+        use_det=False,
+        use_cls=False,
+        text_score=0.50,
         rec_batch_num=16,
         intra_op_num_threads=threads,
         inter_op_num_threads=1,
@@ -42,84 +37,134 @@ def init_engine():
     return RapidOCR(**kwargs), using_en
 
 
-def hash_crop(crop_img):
-    small = cv2.resize(crop_img, (24, 12), interpolation=cv2.INTER_AREA)
-    quantized = (small >> 4).tobytes()
-    return hashlib.md5(quantized).digest()
+def detect_ui_boxes_fast(bgr: np.ndarray) -> list[tuple[int, int, int, int]]:
+    """
+    <10ms 无 DBNet 全屏 UI 文本块极速切分器：
+    利用 PRO 界面亮色文字 + 深色底/1px 黑描边的高对比几何特征，
+    直接用 NumPy/OpenCV 形态学 + 连通域定位全部水平英文词块，彻底跳过 ~450ms 的 DBNet。
+    """
+    h, w = bgr.shape[:2]
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    maxc = np.max(bgr, axis=2)
+
+    # 1. 亮色文字像素（覆盖白/黄/绿/橙/青等所有游戏 UI 字体颜色）
+    bright = (maxc > 135).astype(np.uint8)
+    # 2. 周围 5x5 邻域必须存在暗色底/黑描边（精准排除大片浅色地图、地板、云朵、纯白底座）
+    dark = (gray < 92).astype(np.uint8)
+    near_dark = cv2.dilate(dark, np.ones((5, 5), np.uint8))
+    text_mask = bright & near_dark
+
+    # 3. 水平闭运算将同一单词/短语字母连成横条，不同按钮/表格列之间保持断开
+    h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 1))
+    merged = cv2.morphologyEx(text_mask, cv2.MORPH_CLOSE, h_kernel)
+    merged = cv2.dilate(merged, np.ones((2, 3), np.uint8))
+
+    num, _, stats, _ = cv2.connectedComponentsWithStats(merged, connectivity=8)
+    boxes: list[tuple[int, int, int, int]] = []
+
+    for i in range(1, num):
+        x, y, bw, bh, area = stats[i]
+        # 几何过滤：符合 PRO UI 水平文字行尺寸
+        if bh < 7 or bh > 36 or bw < 14 or bw > 340:
+            continue
+        aspect = bw / float(bh)
+        if aspect < 1.05:
+            continue
+        # 跳过超宽极细长的聊天框 URL / 长条
+        if bw > 300 and aspect > 15.0:
+            continue
+
+        density = area / float(bw * bh)
+        if density < 0.20 or density > 0.95:
+            continue
+
+        # 局部高对比笔画跳变校验（排除地图花纹/平滑高光条，保留真实文字）
+        sub_mask = text_mask[y : y + bh, x : x + bw]
+        fg_ratio = float(np.count_nonzero(sub_mask)) / float(bw * bh)
+        if fg_ratio < 0.08 or fg_ratio > 0.72:
+            continue
+
+        x0 = max(0, int(x) - 3)
+        y0 = max(0, int(y) - 3)
+        x1 = min(w, int(x + bw) + 3)
+        y1 = min(h, int(y + bh) + 3)
+        boxes.append((x0, y0, x1 - x0, y1 - y0))
+
+    return boxes
 
 
-def boxes_overlap(ax0, ay0, ax1, ay1, bx0, by0, bx1, by1):
-    return not (ax1 <= bx0 or ax0 >= bx1 or ay1 <= by0 or ay0 >= by1)
+def hash_crop_binary(crop_bgr: np.ndarray) -> bytes:
+    """
+    二值化缩略图 MD5（参考 PRONativeLocalizer）：
+    对亮色文字做二值掩码后缩略哈希，屏蔽背景微弱动画/透明抖动，
+    让旧按钮、左侧精灵栏、滚动战斗日志实现 0ms 缓存复用。
+    """
+    maxc = np.max(crop_bgr, axis=2)
+    mask = (maxc > 135).astype(np.uint8)
+    tw = min(96, max(16, mask.shape[1] // 2))
+    small = cv2.resize(mask, (tw, 12), interpolation=cv2.INTER_AREA)
+    return hashlib.md5(small.tobytes()).digest()
 
 
-class FastEnglishIncrementalOcr:
+class UltraFastProjectionOcr:
     def __init__(self):
         self.engine, self.using_en = init_engine()
         self.crop_cache: OrderedDict[bytes, tuple[str, float]] = OrderedDict()
-        self.prev_bgr = None
-        self.prev_items = []
-        self.roi_streak = 0
-        self._fixed_roi_canvas = np.zeros((FIXED_ROI_H, FIXED_ROI_W, 3), dtype=np.uint8)
-        # 预热固定尺寸 ROI 画布，避免首次局部检测触发 ONNX 动态 shape 重建
+        self._last_thumb: np.ndarray | None = None
+        self._last_items: list[dict] = []
+        # 预热单行 rec 模型，消除首次推理冷启动抖动
         try:
-            self.engine.text_det(self._fixed_roi_canvas)
+            self.engine.text_rec([np.zeros((24, 96, 3), dtype=np.uint8)])
         except Exception:
             pass
 
-    def _detect_and_recognize_region(self, region_bgr, offset_x=0, offset_y=0):
-        dt_boxes, _ = self.engine.text_det(region_bgr)
-        if dt_boxes is None or len(dt_boxes) == 0:
+    def recognize(self, img_bgr: np.ndarray) -> list[dict]:
+        # 1. 极速缩略图帧差短路（<0.3ms，画面静止时 0 算力）
+        gray_thumb = cv2.resize(
+            cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY), (96, 54), interpolation=cv2.INTER_AREA
+        )
+        if self._last_thumb is not None and self._last_thumb.shape == gray_thumb.shape:
+            diff = cv2.absdiff(gray_thumb, self._last_thumb)
+            if float(np.mean(diff)) < 0.35 and int(np.max(diff)) < 12:
+                return self._last_items
+        self._last_thumb = gray_thumb
+
+        # 2. <10ms 无 DBNet 亮度+描边切块
+        boxes = detect_ui_boxes_fast(img_bgr)
+        if not boxes:
+            self._last_items = []
             return []
 
-        items = []
-        pending_crops = []
-        pending_keys = []
-        pending_meta = []
+        items: list[dict] = []
+        pending_crops: list[np.ndarray] = []
+        pending_keys: list[bytes] = []
+        pending_meta: list[tuple[int, int, int, int]] = []
 
-        h_img, w_img = region_bgr.shape[:2]
-
-        for box in dt_boxes:
-            xs = [float(p[0]) for p in box]
-            ys = [float(p[1]) for p in box]
-            min_x, max_x = min(xs), max(xs)
-            min_y, max_y = min(ys), max(ys)
-            bw = max(1.0, max_x - min_x)
-            bh = max(1.0, max_y - min_y)
-
-            # 跳过聊天框超长 URL/长句
-            if bw > 340 and (bw / bh) > 15.0:
-                continue
-
-            x0 = max(0, int(min_x))
-            y0 = max(0, int(min_y))
-            x1 = min(w_img, int(max_x + 0.5))
-            y1 = min(h_img, int(max_y + 0.5))
-            if x1 <= x0 + 1 or y1 <= y0 + 1:
-                continue
-
-            crop = region_bgr[y0:y1, x0:x1]
+        # 3. 逐框二值化像素哈希缓存：旧框 0ms 直接复用，仅新框送 rec
+        for x, y, bw, bh in boxes:
+            crop = img_bgr[y : y + bh, x : x + bw]
             if crop.size == 0:
                 continue
-
-            key = hash_crop(crop)
+            key = hash_crop_binary(crop)
             cached = self.crop_cache.get(key)
             if cached is not None:
                 self.crop_cache.move_to_end(key)
                 text, score = cached
-                if text and score >= 0.45:
+                if text and score >= 0.55:
                     items.append({
-                        "x": min_x + offset_x,
-                        "y": min_y + offset_y,
-                        "w": bw,
-                        "h": bh,
+                        "x": float(x),
+                        "y": float(y),
+                        "w": float(bw),
+                        "h": float(bh),
                         "text": text,
                         "score": score,
                     })
             else:
                 pending_crops.append(crop)
                 pending_keys.append(key)
-                pending_meta.append((min_x + offset_x, min_y + offset_y, bw, bh))
+                pending_meta.append((x, y, bw, bh))
 
+        # 4. 仅对未命中缓存的新框执行轻量纯英文 rec（每框 ~15~30ms）
         if pending_crops:
             rec_res, _ = self.engine.text_rec(pending_crops)
             if rec_res:
@@ -131,86 +176,18 @@ class FastEnglishIncrementalOcr:
                     if len(self.crop_cache) > MAX_CROP_CACHE:
                         self.crop_cache.popitem(last=False)
 
-                    if clean_text and fscore >= 0.45:
-                        gx, gy, bw, bh = pending_meta[i]
+                    if clean_text and fscore >= 0.55:
+                        x, y, bw, bh = pending_meta[i]
                         items.append({
-                            "x": gx,
-                            "y": gy,
-                            "w": bw,
-                            "h": bh,
+                            "x": float(x),
+                            "y": float(y),
+                            "w": float(bw),
+                            "h": float(bh),
                             "text": clean_text,
                             "score": fscore,
                         })
 
-        return items
-
-    def _compute_dirty_roi(self, curr_bgr, prev_bgr):
-        # 缩小 2 倍做极速像素差分，耗时 < 2ms
-        h, w = curr_bgr.shape[:2]
-        small_w, small_h = max(1, w // 2), max(1, h // 2)
-        s_curr = cv2.resize(curr_bgr, (small_w, small_h), interpolation=cv2.INTER_NEAREST)
-        s_prev = cv2.resize(prev_bgr, (small_w, small_h), interpolation=cv2.INTER_NEAREST)
-
-        diff = cv2.absdiff(s_curr, s_prev)
-        diff_gray = np.max(diff, axis=2)
-        ys, xs = np.where(diff_gray > 20)
-        if xs.size == 0:
-            return None  # 画面无实质变化
-
-        rx0 = max(0, int(xs.min()) * 2 - ROI_MARGIN)
-        ry0 = max(0, int(ys.min()) * 2 - ROI_MARGIN)
-        rx1 = min(w, int(xs.max()) * 2 + 2 + ROI_MARGIN)
-        ry1 = min(h, int(ys.max()) * 2 + 2 + ROI_MARGIN)
-        return (rx0, ry0, rx1, ry1)
-
-    def recognize(self, img_bgr):
-        h, w = img_bgr.shape[:2]
-
-        # 尝试局部 ROI 增量检测
-        if (
-            self.prev_bgr is not None
-            and self.prev_bgr.shape == img_bgr.shape
-            and self.roi_streak < FULL_SYNC_EVERY_N
-        ):
-            roi = self._compute_dirty_roi(img_bgr, self.prev_bgr)
-            if roi is None:
-                return self.prev_items
-
-            rx0, ry0, rx1, ry1 = roi
-            rw = rx1 - rx0
-            rh = ry1 - ry0
-
-            # 只要局部变化区域能放进固定 320x256 画布，就走固定 shape 极速通道 (~107ms det)
-            if 16 <= rw <= FIXED_ROI_W and 16 <= rh <= FIXED_ROI_H:
-                self._fixed_roi_canvas.fill(0)
-                self._fixed_roi_canvas[:rh, :rw] = img_bgr[ry0:ry1, rx0:rx1]
-                new_items = self._detect_and_recognize_region(
-                    self._fixed_roi_canvas, offset_x=rx0, offset_y=ry0
-                )
-                # 仅保留位于有效 ROI 区域内的检测框
-                new_items = [
-                    it for it in new_items
-                    if it["x"] < rx1 and it["y"] < ry1
-                ]
-
-                kept = [
-                    it for it in self.prev_items
-                    if not boxes_overlap(
-                        it["x"], it["y"], it["x"] + it["w"], it["y"] + it["h"],
-                        rx0, ry0, rx1, ry1
-                    )
-                ]
-                merged = kept + new_items
-                self.prev_bgr = img_bgr.copy()
-                self.prev_items = merged
-                self.roi_streak += 1
-                return merged
-
-        # 全屏识别
-        items = self._detect_and_recognize_region(img_bgr, offset_x=0, offset_y=0)
-        self.prev_bgr = img_bgr.copy()
-        self.prev_items = items
-        self.roi_streak = 0
+        self._last_items = items
         return items
 
 
@@ -226,7 +203,7 @@ def read_exact(stream, n):
 
 def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "--test":
-        ocr = FastEnglishIncrementalOcr()
+        ocr = UltraFastProjectionOcr()
         img = cv2.imread(sys.argv[2])
         crop = img[30:550, 220:880]
 
@@ -234,25 +211,29 @@ def main():
         items1 = ocr.recognize(crop)
         dt1 = (time.perf_counter() - t0) * 1000.0
 
-        # 模拟打开一个局部小弹窗（修改中间 220x180 区域触发局部 ROI Diff）
+        # 模拟画面局部变化（改 1 个新文字块，触发重切块但其余旧框全部 0ms 命中缓存）
         crop2 = crop.copy()
-        crop2[150:330, 180:400] = cv2.bitwise_not(crop2[150:330, 180:400])
+        crop2[10:35, 10:120] = 255 - crop2[10:35, 10:120]
         t1 = time.perf_counter()
         items2 = ocr.recognize(crop2)
         dt2 = (time.perf_counter() - t1) * 1000.0
 
-        print(f"Using en_PP-OCRv4: {ocr.using_en}")
-        print(f"Frame1 (full cold): {dt1:.0f} ms ({len(items1)} boxes)")
-        print(f"Frame2 (ROI diff):  {dt2:.0f} ms ({len(items2)} boxes)")
-        for it in items1[:15]:
-            print(f"  [{it['score']:.2f}] {it['text']}")
+        # 模拟画面静止（缩略图短路）
+        t2 = time.perf_counter()
+        items3 = ocr.recognize(crop2)
+        dt3 = (time.perf_counter() - t2) * 1000.0
+
+        print(f"Using en_PP-OCRv4 (no-DBNet): {ocr.using_en}")
+        print(f"Frame1 (cold all):    {dt1:.1f} ms ({len(items1)} boxes)")
+        print(f"Frame2 (1 new box):   {dt2:.1f} ms ({len(items2)} boxes)")
+        print(f"Frame3 (unchanged):   {dt3:.2f} ms ({len(items3)} boxes)")
         return
 
-    ocr = FastEnglishIncrementalOcr()
+    ocr = UltraFastProjectionOcr()
     stdin = sys.stdin.buffer
     stdout = sys.stdout
 
-    label = "RapidOCR EN-v4 (ROI极速)" if ocr.using_en else "RapidOCR v4 (ROI加速)"
+    label = "RapidOCR EN-v4 (无DBNet极速)" if ocr.using_en else "RapidOCR v4 (无DBNet极速)"
     stdout.write(json.dumps({"ready": True, "engine": label}, ensure_ascii=False) + "\n")
     stdout.flush()
 

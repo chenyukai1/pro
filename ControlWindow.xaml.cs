@@ -45,7 +45,7 @@ public partial class ControlWindow : Window
         _dictionaryDir = Path.Combine(AppContext.BaseDirectory, "Dictionaries");
         ReloadDictionaries();
 
-        _scanTimer.Interval = TimeSpan.FromMilliseconds(350);
+        _scanTimer.Interval = TimeSpan.FromMilliseconds(100);
         _scanTimer.Tick += ScanTimer_Tick;
 
         // 独立 60Hz 窗口位置同步定时器：不受 OCR 耗时阻塞，拖动游戏窗口时浮层零延迟紧贴跟随
