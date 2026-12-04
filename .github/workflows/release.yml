@@ -1,0 +1,131 @@
+name: Build & Release Portable Package
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release 版本号标签（例如 v2.1）'
+        required: true
+        default: 'v2.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-portable:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python OCR & PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install rapidocr-onnxruntime pyinstaller
+
+      - name: Build standalone rapidocr_worker.exe
+        shell: pwsh
+        run: |
+          $pkgDir = python -c "import os, rapidocr_onnxruntime; print(os.path.dirname(rapidocr_onnxruntime.__file__))"
+          python -m PyInstaller --noconfirm --clean --onedir --console `
+            --name rapidocr_worker `
+            --distpath dist_worker `
+            --workpath build `
+            --specpath build `
+            --add-data "$pkgDir\config.yaml;rapidocr_onnxruntime" `
+            --add-data "$pkgDir\models;rapidocr_onnxruntime\models" `
+            --collect-binaries onnxruntime `
+            --exclude-module tkinter --exclude-module matplotlib --exclude-module scipy --exclude-module pandas --exclude-module IPython --exclude-module pytest `
+            OcrWorker\rapidocr_worker.py
+
+          New-Item -ItemType Directory -Force -Path dist_worker\rapidocr_worker\models | Out-Null
+          Copy-Item -Force OcrWorker\models\en_PP-OCRv4_rec_infer.onnx dist_worker\rapidocr_worker\models\
+
+      - name: Publish self-contained win-x64 PROChineseOverlay
+        shell: pwsh
+        run: |
+          dotnet publish PROChineseOverlay.csproj -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=false -p:DebugType=none -p:DebugSymbols=false `
+            -o dist_portable
+
+      - name: Assemble, slim, verify & zip portable release
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
+          if ([string]::IsNullOrWhiteSpace($tag)) { $tag = "v2.0" }
+          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
+
+          $portable = "dist_portable"
+          Remove-Item -Force -ErrorAction SilentlyContinue "$portable\OcrWorker\rapidocr_worker.py"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$portable\OcrWorker\models"
+          Remove-Item -Force -ErrorAction SilentlyContinue "$portable\Dictionaries\untranslated.txt"
+          Get-ChildItem $portable -Recurse -Include *.pdb,*.cs | Remove-Item -Force -ErrorAction SilentlyContinue
+
+          New-Item -ItemType Directory -Force -Path "$portable\OcrWorker" | Out-Null
+          Copy-Item -Recurse -Force "dist_worker\rapidocr_worker" "$portable\OcrWorker\rapidocr_worker"
+
+          # 无损瘦身：剔除 FFmpeg 视频库、未使用的中文 rec 模型、非中英卫星语言包
+          Get-ChildItem "$portable\OcrWorker\rapidocr_worker" -Recurse -Filter "opencv_videoio_ffmpeg*.dll" | Remove-Item -Force -ErrorAction SilentlyContinue
+          Remove-Item -Force -ErrorAction SilentlyContinue "$portable\OcrWorker\rapidocr_worker\_internal\rapidocr_onnxruntime\models\ch_PP-OCRv4_rec_infer.onnx"
+          foreach ($lang in @("cs","de","es","fr","it","ja","ko","pl","pt-BR","ru","tr","zh-Hant")) {
+            $lp = Join-Path $portable $lang
+            if (Test-Path $lp) { Remove-Item -Recurse -Force $lp }
+          }
+
+          # 写入使用说明
+          @"
+          ================================================
+            PRO 实时悬浮汉化助手 $tag（绿色免安装版）
+          ================================================
+          1. 将压缩包完整解压到任意目录
+          2. 双击运行 PROChineseOverlay.exe
+          3. 打开 PROClient.exe 进游戏即可自动识别并原位显示中文
+
+          快捷键：
+          - F8：暂停 / 恢复中文浮层
+          - F9：热重载 Dictionaries 词典（修改后无需重启）
+          - F10：手动强制刷新当前画面
+          "@ | Set-Content -Encoding UTF8 "$portable\使用说明.txt"
+
+          # 真机握手测试
+          $handshake = "" | & "$portable\OcrWorker\rapidocr_worker\rapidocr_worker.exe"
+          Write-Host "Worker handshake: $handshake"
+          if ($LASTEXITCODE -ne 0 -or $handshake -notmatch '"ready":\s*true') {
+            throw "Worker handshake failed!"
+          }
+
+          $stageDir = "release_stage\PRO汉化助手_$tag"
+          New-Item -ItemType Directory -Force -Path "release_stage" | Out-Null
+          Move-Item -Force $portable $stageDir
+
+          $zipName = "PRO-Chinese-Overlay-$tag-win-x64-portable.zip"
+          Compress-Archive -Path $stageDir -DestinationPath $zipName -CompressionLevel Optimal
+          "ZIP_NAME=$zipName" >> $env:GITHUB_ENV
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: ${{ env.ZIP_NAME }}
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "PRO 实时悬浮汉化助手 ${{ env.RELEASE_TAG }}（绿色免安装版）"
+          generate_release_notes: true
+          files: ${{ env.ZIP_NAME }}
