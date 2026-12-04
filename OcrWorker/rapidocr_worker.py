@@ -15,7 +15,7 @@ MAX_NEW_REC_PER_FRAME = 4  # 分帧预算：每帧最多识别 4 个新框（~10
 
 _KERNEL_5X5 = np.ones((5, 5), np.uint8)
 _KERNEL_1X7 = np.ones((1, 7), np.uint8)
-_KERNEL_2X2 = np.ones((2, 2), np.uint8)
+_KERNEL_1X2 = np.ones((1, 2), np.uint8)
 
 
 def init_engine():
@@ -55,9 +55,9 @@ def detect_ui_boxes_fast(bgr: np.ndarray) -> tuple[list[tuple[int, int, int, int
     near_dark = cv2.dilate(dark, _KERNEL_5X5)
     text_mask = cv2.bitwise_and(bright, near_dark)
 
-    # 2. 水平闭运算连字（7px 核避免与右侧数值列粘连）
+    # 2. 纯水平闭运算连字（不做垂直膨胀，防止文字粘连到雷达图线条、表格横线或上下行）
     merged = cv2.morphologyEx(text_mask, cv2.MORPH_CLOSE, _KERNEL_1X7)
-    merged = cv2.dilate(merged, _KERNEL_2X2)
+    merged = cv2.dilate(merged, _KERNEL_1X2)
 
     num, _, stats, _ = cv2.connectedComponentsWithStats(merged, connectivity=8)
     boxes: list[tuple[int, int, int, int]] = []

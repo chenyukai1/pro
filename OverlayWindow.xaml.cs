@@ -119,14 +119,14 @@ public partial class OverlayWindow : Window
                 BorderBrush = borderBrush,
                 BorderThickness = borderThick,
                 CornerRadius = new CornerRadius(2),
-                Padding = new Thickness(2, 0, 2, 0),
-                MinWidth = Math.Max(dipW, 14),
+                Padding = new Thickness(3, 0, 3, 0),
+                MinWidth = Math.Max(dipW + 6, 16),
                 Height = Math.Max(dipH, fontSize + 2.0),
                 Child = textBlock,
                 IsHitTestVisible = false
             };
 
-            Canvas.SetLeft(border, Math.Max(0, dipX));
+            Canvas.SetLeft(border, Math.Max(0, dipX - 2));
             Canvas.SetTop(border, Math.Max(0, dipY));
             OverlayCanvas.Children.Add(border);
         }
