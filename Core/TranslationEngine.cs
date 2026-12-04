@@ -296,7 +296,7 @@ public sealed class TranslationEngine
     {
         translated = string.Empty;
         int len = input.Length;
-        if (len < 4 || len > 32) return false;
+        if (len < 5 || len > 32) return false;
 
         int maxDist = len >= 10 ? 2 : 1;
         string lower = input.ToLowerInvariant();

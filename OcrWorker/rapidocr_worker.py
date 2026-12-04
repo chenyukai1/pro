@@ -47,47 +47,50 @@ def detect_ui_boxes_fast(bgr: np.ndarray) -> list[tuple[int, int, int, int]]:
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     maxc = np.max(bgr, axis=2)
 
-    # 1. 亮色文字像素（覆盖白/黄/绿/橙/青等所有游戏 UI 字体颜色）
-    bright = (maxc > 135).astype(np.uint8)
-    # 2. 周围 5x5 邻域必须存在暗色底/黑描边（精准排除大片浅色地图、地板、云朵、纯白底座）
+    # 1. 亮色前景文字像素（提高到 152，精准屏蔽半透明弹窗背后透出来的底层暗淡文字）
+    bright = (maxc > 152).astype(np.uint8)
+    # 2. 周围 5x5 邻域必须存在暗色底/黑描边（精准排除大片浅色地图、地板、纯白底座）
     dark = (gray < 92).astype(np.uint8)
     near_dark = cv2.dilate(dark, np.ones((5, 5), np.uint8))
     text_mask = bright & near_dark
 
-    # 3. 水平闭运算将同一单词/短语字母连成横条，不同按钮/表格列之间保持断开
-    h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 1))
+    # 3. 水平闭运算（7px 核）：同一单词/短语字母连成横条，同时避免与右侧数值列（如 SPDEF: 171）粘连
+    h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 1))
     merged = cv2.morphologyEx(text_mask, cv2.MORPH_CLOSE, h_kernel)
-    merged = cv2.dilate(merged, np.ones((2, 3), np.uint8))
+    merged = cv2.dilate(merged, np.ones((2, 2), np.uint8))
 
     num, _, stats, _ = cv2.connectedComponentsWithStats(merged, connectivity=8)
     boxes: list[tuple[int, int, int, int]] = []
 
     for i in range(1, num):
         x, y, bw, bh, area = stats[i]
-        # 几何过滤：符合 PRO UI 水平文字行尺寸
-        if bh < 7 or bh > 36 or bw < 14 or bw > 340:
+        # 几何过滤：严格匹配 PRO 单行水平文字尺寸，彻底剔除 32x32 方形精灵/道具图标
+        if bh < 7 or bh > 26 or bw < 11 or bw > 340:
             continue
         aspect = bw / float(bh)
         if aspect < 1.05:
+            continue
+        # 高度偏大时（>18px）必须是明显长条形标题文字，绝不放过方形图标
+        if bh > 18 and aspect < 2.2:
             continue
         # 跳过超宽极细长的聊天框 URL / 长条
         if bw > 300 and aspect > 15.0:
             continue
 
         density = area / float(bw * bh)
-        if density < 0.20 or density > 0.95:
+        if density < 0.20 or density > 0.94:
             continue
 
         # 局部高对比笔画跳变校验（排除地图花纹/平滑高光条，保留真实文字）
         sub_mask = text_mask[y : y + bh, x : x + bw]
         fg_ratio = float(np.count_nonzero(sub_mask)) / float(bw * bh)
-        if fg_ratio < 0.08 or fg_ratio > 0.72:
+        if fg_ratio < 0.09 or fg_ratio > 0.70:
             continue
 
-        x0 = max(0, int(x) - 3)
-        y0 = max(0, int(y) - 3)
-        x1 = min(w, int(x + bw) + 3)
-        y1 = min(h, int(y + bh) + 3)
+        x0 = max(0, int(x) - 2)
+        y0 = max(0, int(y) - 2)
+        x1 = min(w, int(x + bw) + 2)
+        y1 = min(h, int(y + bh) + 2)
         boxes.append((x0, y0, x1 - x0, y1 - y0))
 
     return boxes
