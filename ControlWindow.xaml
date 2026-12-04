@@ -135,9 +135,9 @@
                     <TextBlock Grid.Column="2" Text="频率:" Foreground="#CBD5E1" FontSize="11" VerticalAlignment="Center" />
                     <ComboBox x:Name="IntervalBox" Grid.Column="3" Height="24" FontSize="11"
                               SelectedIndex="0" SelectionChanged="IntervalBox_SelectionChanged">
-                        <ComboBoxItem Content="100ms (极速)" Tag="100" />
-                        <ComboBoxItem Content="180ms (平衡)" Tag="180" />
-                        <ComboBoxItem Content="350ms (省电)" Tag="350" />
+                        <ComboBoxItem Content="50ms (超极速)" Tag="50" />
+                        <ComboBoxItem Content="120ms (平衡)" Tag="120" />
+                        <ComboBoxItem Content="250ms (省电)" Tag="250" />
                     </ComboBox>
                 </Grid>
 

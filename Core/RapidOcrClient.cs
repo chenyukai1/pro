@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -22,6 +23,8 @@ public sealed class RapidOcrClient : IDisposable
         public bool Ready { get; set; }
         public string? Engine { get; set; }
         public List<WorkerItem>? Items { get; set; }
+        [JsonPropertyName("has_more")]
+        public bool HasMore { get; set; }
         public string? Error { get; set; }
     }
 
@@ -129,10 +132,10 @@ public sealed class RapidOcrClient : IDisposable
         }
     }
 
-    public async Task<IReadOnlyList<RapidOcrBox>> RecognizeBgraAsync(byte[] bgra, int width, int height)
+    public async Task<(IReadOnlyList<RapidOcrBox> Boxes, bool HasMore)> RecognizeBgraAsync(byte[] bgra, int width, int height)
     {
         if (!await EnsureStartedAsync())
-            return Array.Empty<RapidOcrBox>();
+            return (Array.Empty<RapidOcrBox>(), false);
 
         await _ioLock.WaitAsync();
         try
@@ -140,7 +143,7 @@ public sealed class RapidOcrClient : IDisposable
             if (_process == null || _process.HasExited || _stdinWriter == null || _stdoutReader == null)
             {
                 IsReady = false;
-                return Array.Empty<RapidOcrBox>();
+                return (Array.Empty<RapidOcrBox>(), false);
             }
 
             _stdinWriter.Write(width);
@@ -152,24 +155,24 @@ public sealed class RapidOcrClient : IDisposable
             if (string.IsNullOrWhiteSpace(line))
             {
                 IsReady = false;
-                return Array.Empty<RapidOcrBox>();
+                return (Array.Empty<RapidOcrBox>(), false);
             }
 
             var resp = JsonSerializer.Deserialize<WorkerResponse>(line, JsonOptions);
             if (resp?.Items == null || resp.Items.Count == 0)
-                return Array.Empty<RapidOcrBox>();
+                return (Array.Empty<RapidOcrBox>(), resp?.HasMore == true);
 
             var list = new List<RapidOcrBox>(resp.Items.Count);
             foreach (var it in resp.Items)
             {
                 list.Add(new RapidOcrBox(it.X, it.Y, it.W, it.H, it.Text, it.Score));
             }
-            return list;
+            return (list, resp.HasMore);
         }
         catch
         {
             IsReady = false;
-            return Array.Empty<RapidOcrBox>();
+            return (Array.Empty<RapidOcrBox>(), false);
         }
         finally
         {

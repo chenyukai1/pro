@@ -32,7 +32,8 @@ public sealed record OverlayLabelItem(
 public sealed record OcrFrameResult(
     bool SkippedUnchanged,
     long ElapsedMs,
-    IReadOnlyList<OverlayLabelItem> Items);
+    IReadOnlyList<OverlayLabelItem> Items,
+    bool HasMore = false);
 
 /// <summary>
 /// 双引擎离线 OCR 服务：
@@ -136,10 +137,12 @@ public sealed class ScreenOcrService : IDisposable
         _lastHeight = dstH;
 
         var items = new List<OverlayLabelItem>();
+        bool hasMore = false;
 
         if (Backend == OcrBackend.RapidOcrV4)
         {
-            var boxes = await _rapidClient.RecognizeBgraAsync(bgra, dstW, dstH);
+            var (boxes, more) = await _rapidClient.RecognizeBgraAsync(bgra, dstW, dstH);
+            hasMore = more;
             foreach (var box in boxes)
             {
                 if (engine.TryTranslate(box.Text, out var zh))
@@ -197,7 +200,12 @@ public sealed class ScreenOcrService : IDisposable
         }
 
         sw.Stop();
-        return new OcrFrameResult(false, sw.ElapsedMilliseconds, items);
+        if (hasMore)
+        {
+            // 若本帧还有剩余未识别的新框，不锁定帧哈希，让下一帧 50ms 后无缝补齐
+            _lastFrameHash = 0;
+        }
+        return new OcrFrameResult(false, sw.ElapsedMilliseconds, items, hasMore);
     }
 
     private readonly record struct TextSegment(string Text, double X, double Y, double Width, double Height);
