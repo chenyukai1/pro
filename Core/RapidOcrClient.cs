@@ -65,25 +65,62 @@ public sealed class RapidOcrClient : IDisposable
 
             CleanupProcess();
 
+            // 优先查找打包好的独立 rapidocr_worker.exe（绿色免 Python 版），找不到再回退到开发态 python 脚本
+            var exeInDir = Path.Combine(AppContext.BaseDirectory, "OcrWorker", "rapidocr_worker", "rapidocr_worker.exe");
+            var exeDirect = Path.Combine(AppContext.BaseDirectory, "OcrWorker", "rapidocr_worker.exe");
             var scriptPath = Path.Combine(AppContext.BaseDirectory, "OcrWorker", "rapidocr_worker.py");
-            if (!File.Exists(scriptPath))
+
+            ProcessStartInfo psi;
+            if (File.Exists(exeInDir))
             {
-                StatusMessage = $"缺少脚本: {scriptPath}";
+                psi = new ProcessStartInfo
+                {
+                    FileName = exeInDir,
+                    WorkingDirectory = Path.GetDirectoryName(exeInDir)!,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardInput = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8
+                };
+            }
+            else if (File.Exists(exeDirect))
+            {
+                psi = new ProcessStartInfo
+                {
+                    FileName = exeDirect,
+                    WorkingDirectory = Path.GetDirectoryName(exeDirect)!,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardInput = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8
+                };
+            }
+            else if (File.Exists(scriptPath))
+            {
+                psi = new ProcessStartInfo
+                {
+                    FileName = "python",
+                    Arguments = $"-u \"{scriptPath}\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardInput = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8
+                };
+            }
+            else
+            {
+                StatusMessage = "缺少 RapidOCR 运行组件";
                 return false;
             }
-
-            var psi = new ProcessStartInfo
-            {
-                FileName = "python",
-                Arguments = $"-u \"{scriptPath}\"",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                StandardErrorEncoding = Encoding.UTF8
-            };
             psi.Environment["PYTHONIOENCODING"] = "utf-8";
 
             var proc = Process.Start(psi);

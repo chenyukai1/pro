@@ -20,8 +20,13 @@ _KERNEL_1X2 = np.ones((1, 2), np.uint8)
 
 def init_engine():
     threads = min(4, max(2, (os.cpu_count() or 4) // 2))
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    en_rec_path = os.path.join(script_dir, "models", "en_PP-OCRv4_rec_infer.onnx")
+    # 兼容开发态（.py）与 PyInstaller 打包态（.exe）寻找 models/en_PP-OCRv4_rec_infer.onnx
+    base_dir = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
+    candidates = [
+        os.path.join(base_dir, "models", "en_PP-OCRv4_rec_infer.onnx"),
+        os.path.join(os.path.dirname(base_dir), "models", "en_PP-OCRv4_rec_infer.onnx"),
+    ]
+    en_rec_path = next((p for p in candidates if os.path.isfile(p)), "")
 
     kwargs = dict(
         use_det=False,
