@@ -12,6 +12,20 @@ public partial class OverlayWindow : Window
 {
     private static readonly FontFamily ChineseFont = new("Microsoft YaHei UI, Microsoft YaHei, SimHei");
 
+    public bool UseAdaptiveColor { get; set; } = true;
+    public double FontScale { get; set; } = 1.0;
+
+    private static readonly SolidColorBrush FallbackBgBrush = new(Color.FromArgb(228, 16, 22, 34));
+    private static readonly SolidColorBrush FallbackFgBrush = new(Color.FromRgb(245, 248, 255));
+    private static readonly SolidColorBrush FallbackBorderBrush = new(Color.FromArgb(130, 88, 166, 255));
+
+    static OverlayWindow()
+    {
+        FallbackBgBrush.Freeze();
+        FallbackFgBrush.Freeze();
+        FallbackBorderBrush.Freeze();
+    }
+
     public OverlayWindow()
     {
         InitializeComponent();
@@ -58,15 +72,31 @@ public partial class OverlayWindow : Window
             double dipW = item.Width / scaleX;
             double dipH = item.Height / scaleY;
 
-            // 扣除切块上下留边后按真实英文高度 1:1 匹配中文字号，避免撑大或遮挡上下行
+            // 扣除切块上下留边后按真实英文高度 1:1 匹配中文字号，支持用户微调倍率
             double realTextHeight = Math.Max(8.5, dipH - 4.5);
-            double fontSize = Math.Clamp(realTextHeight * 0.88, 9.0, 22.0);
+            double fontSize = Math.Clamp(realTextHeight * 0.88 * FontScale, 8.5, 26.0);
 
-            var bgBrush = new SolidColorBrush(Color.FromArgb(246, item.BgR, item.BgG, item.BgB));
-            bgBrush.Freeze();
+            SolidColorBrush bgBrush;
+            SolidColorBrush fgBrush;
+            Thickness borderThick;
+            Brush? borderBrush;
 
-            var fgBrush = new SolidColorBrush(Color.FromRgb(item.FgR, item.FgG, item.FgB));
-            fgBrush.Freeze();
+            if (UseAdaptiveColor)
+            {
+                bgBrush = new SolidColorBrush(Color.FromArgb(246, item.BgR, item.BgG, item.BgB));
+                bgBrush.Freeze();
+                fgBrush = new SolidColorBrush(Color.FromRgb(item.FgR, item.FgG, item.FgB));
+                fgBrush.Freeze();
+                borderThick = new Thickness(0);
+                borderBrush = null;
+            }
+            else
+            {
+                bgBrush = FallbackBgBrush;
+                fgBrush = FallbackFgBrush;
+                borderThick = new Thickness(0.8);
+                borderBrush = FallbackBorderBrush;
+            }
 
             var textBlock = new TextBlock
             {
@@ -86,7 +116,8 @@ public partial class OverlayWindow : Window
             var border = new Border
             {
                 Background = bgBrush,
-                BorderThickness = new Thickness(0),
+                BorderBrush = borderBrush,
+                BorderThickness = borderThick,
                 CornerRadius = new CornerRadius(2),
                 Padding = new Thickness(2, 0, 2, 0),
                 MinWidth = Math.Max(dipW, 14),

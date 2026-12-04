@@ -368,4 +368,37 @@ public partial class ControlWindow : Window
     }
 
     private void ExitButton_Click(object sender, RoutedEventArgs e) => Close();
+
+    private void CollapseButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (BodyPanel.Visibility == Visibility.Visible)
+        {
+            BodyPanel.Visibility = Visibility.Collapsed;
+            CollapseButton.Content = "▢";
+        }
+        else
+        {
+            BodyPanel.Visibility = Visibility.Visible;
+            CollapseButton.Content = "—";
+        }
+    }
+
+    private void FontScaleBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (FontScaleBox.SelectedItem is ComboBoxItem item &&
+            item.Tag is string tag &&
+            double.TryParse(tag, CultureInfo.InvariantCulture, out double scale))
+        {
+            _overlayWindow.FontScale = scale;
+            _ocrService.InvalidateFrameCache();
+            _forceNextRefresh = true;
+        }
+    }
+
+    private void AdaptiveColorCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        _overlayWindow.UseAdaptiveColor = AdaptiveColorCheck.IsChecked == true;
+        _ocrService.InvalidateFrameCache();
+        _forceNextRefresh = true;
+    }
 }
