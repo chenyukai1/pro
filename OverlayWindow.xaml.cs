@@ -10,17 +10,7 @@ namespace PROChineseOverlay;
 
 public partial class OverlayWindow : Window
 {
-    private static readonly SolidColorBrush LabelBackground = new(Color.FromArgb(222, 16, 22, 34));
-    private static readonly SolidColorBrush LabelBorder = new(Color.FromArgb(140, 88, 166, 255));
-    private static readonly SolidColorBrush LabelForeground = new(Color.FromRgb(245, 248, 255));
     private static readonly FontFamily ChineseFont = new("Microsoft YaHei UI, Microsoft YaHei, SimHei");
-
-    static OverlayWindow()
-    {
-        LabelBackground.Freeze();
-        LabelBorder.Freeze();
-        LabelForeground.Freeze();
-    }
 
     public OverlayWindow()
     {
@@ -50,7 +40,7 @@ public partial class OverlayWindow : Window
     }
 
     /// <summary>
-    /// 在浮层画布上原位绘制命中的中文翻译标签。
+    /// 在浮层画布上原位绘制与原游戏底色、文字颜色及字号 1:1 融合的中文标签。
     /// </summary>
     public void RenderItems(IReadOnlyList<OverlayLabelItem> items)
     {
@@ -68,36 +58,45 @@ public partial class OverlayWindow : Window
             double dipW = item.Width / scaleX;
             double dipH = item.Height / scaleY;
 
-            // 根据原英文高度自适应中文字号（限定在 11~24 之间保持清晰）
-            double fontSize = Math.Clamp(dipH * 0.78, 11.0, 24.0);
+            // 扣除切块上下留边后按真实英文高度 1:1 匹配中文字号，避免撑大或遮挡上下行
+            double realTextHeight = Math.Max(8.5, dipH - 4.5);
+            double fontSize = Math.Clamp(realTextHeight * 0.88, 9.0, 22.0);
+
+            var bgBrush = new SolidColorBrush(Color.FromArgb(246, item.BgR, item.BgG, item.BgB));
+            bgBrush.Freeze();
+
+            var fgBrush = new SolidColorBrush(Color.FromRgb(item.FgR, item.FgG, item.FgB));
+            fgBrush.Freeze();
 
             var textBlock = new TextBlock
             {
                 Text = item.TranslatedText,
-                Foreground = LabelForeground,
+                Foreground = fgBrush,
                 FontFamily = ChineseFont,
                 FontSize = fontSize,
-                FontWeight = FontWeights.SemiBold,
-                TextAlignment = TextAlignment.Center,
+                FontWeight = FontWeights.Normal,
+                TextAlignment = TextAlignment.Left,
                 VerticalAlignment = VerticalAlignment.Center,
+                LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
+                LineHeight = Math.Max(fontSize + 1.5, dipH - 1.0),
                 IsHitTestVisible = false
             };
+            TextOptions.SetTextFormattingMode(textBlock, TextFormattingMode.Display);
 
             var border = new Border
             {
-                Background = LabelBackground,
-                BorderBrush = LabelBorder,
-                BorderThickness = new Thickness(0.8),
-                CornerRadius = new CornerRadius(4),
-                Padding = new Thickness(5, 1, 5, 1),
-                MinWidth = Math.Max(dipW + 4, 24),
-                MinHeight = Math.Max(dipH + 2, 16),
+                Background = bgBrush,
+                BorderThickness = new Thickness(0),
+                CornerRadius = new CornerRadius(2),
+                Padding = new Thickness(2, 0, 2, 0),
+                MinWidth = Math.Max(dipW, 14),
+                Height = Math.Max(dipH, fontSize + 2.0),
                 Child = textBlock,
                 IsHitTestVisible = false
             };
 
-            Canvas.SetLeft(border, Math.Max(0, dipX - 2));
-            Canvas.SetTop(border, Math.Max(0, dipY - 1));
+            Canvas.SetLeft(border, Math.Max(0, dipX));
+            Canvas.SetTop(border, Math.Max(0, dipY));
             OverlayCanvas.Children.Add(border);
         }
     }

@@ -21,7 +21,13 @@ public sealed record OverlayLabelItem(
     double Width,
     double Height,
     string OriginalText,
-    string TranslatedText);
+    string TranslatedText,
+    byte BgR,
+    byte BgG,
+    byte BgB,
+    byte FgR,
+    byte FgG,
+    byte FgB);
 
 public sealed record OcrFrameResult(
     bool SkippedUnchanged,
@@ -138,13 +144,20 @@ public sealed class ScreenOcrService : IDisposable
             {
                 if (engine.TryTranslate(box.Text, out var zh))
                 {
+                    var (bgR, bgG, bgB, fgR, fgG, fgB) = SampleBoxColors(bgra, dstW, dstH, box.X, box.Y, box.W, box.H);
                     items.Add(new OverlayLabelItem(
                         X: box.X / effectiveScale,
                         Y: box.Y / effectiveScale,
                         Width: box.W / effectiveScale,
                         Height: box.H / effectiveScale,
                         OriginalText: box.Text,
-                        TranslatedText: zh));
+                        TranslatedText: zh,
+                        BgR: bgR,
+                        BgG: bgG,
+                        BgB: bgB,
+                        FgR: fgR,
+                        FgG: fgG,
+                        FgB: fgB));
                 }
             }
         }
@@ -164,13 +177,20 @@ public sealed class ScreenOcrService : IDisposable
                 {
                     if (engine.TryTranslate(seg.Text, out var zh))
                     {
+                        var (bgR, bgG, bgB, fgR, fgG, fgB) = SampleBoxColors(bgra, dstW, dstH, seg.X, seg.Y, seg.Width, seg.Height);
                         items.Add(new OverlayLabelItem(
                             X: seg.X / effectiveScale,
                             Y: seg.Y / effectiveScale,
                             Width: seg.Width / effectiveScale,
                             Height: seg.Height / effectiveScale,
                             OriginalText: seg.Text,
-                            TranslatedText: zh));
+                            TranslatedText: zh,
+                            BgR: bgR,
+                            BgG: bgG,
+                            BgB: bgB,
+                            FgR: fgR,
+                            FgG: fgG,
+                            FgB: fgB));
                     }
                 }
             }
@@ -335,6 +355,114 @@ public sealed class ScreenOcrService : IDisposable
         }
 
         return hash;
+    }
+
+    /// <summary>
+    /// 极速采样文本框外沿周边背景色（中位数抗噪）与框内原文字主色，使覆盖块无缝融入游戏原 UI。
+    /// </summary>
+    private static (byte BgR, byte BgG, byte BgB, byte FgR, byte FgG, byte FgB) SampleBoxColors(
+        byte[] bgra, int imgW, int imgH, double bx, double by, double bw, double bh)
+    {
+        int x0 = Math.Clamp((int)Math.Round(bx), 0, imgW - 1);
+        int y0 = Math.Clamp((int)Math.Round(by), 0, imgH - 1);
+        int x1 = Math.Clamp((int)Math.Round(bx + bw), x0 + 1, imgW);
+        int y1 = Math.Clamp((int)Math.Round(by + bh), y0 + 1, imgH);
+
+        var bgRs = new List<byte>(64);
+        var bgGs = new List<byte>(64);
+        var bgBs = new List<byte>(64);
+
+        // 沿外沿 1~2px 采样周边背景（上沿、下沿、左沿、右沿）
+        int topY = Math.Max(0, y0 - 1);
+        int botY = Math.Min(imgH - 1, y1);
+        int stepX = Math.Max(1, (x1 - x0) / 16);
+        for (int x = x0; x < x1; x += stepX)
+        {
+            AddPixel(bgra, imgW, x, topY, bgRs, bgGs, bgBs);
+            AddPixel(bgra, imgW, x, botY, bgRs, bgGs, bgBs);
+        }
+
+        int leftX = Math.Max(0, x0 - 1);
+        int rightX = Math.Min(imgW - 1, x1);
+        int stepY = Math.Max(1, (y1 - y0) / 8);
+        for (int y = y0; y < y1; y += stepY)
+        {
+            AddPixel(bgra, imgW, leftX, y, bgRs, bgGs, bgBs);
+            AddPixel(bgra, imgW, rightX, y, bgRs, bgGs, bgBs);
+        }
+
+        byte bgR = 32, bgG = 35, bgB = 44;
+        if (bgRs.Count > 0)
+        {
+            bgRs.Sort();
+            bgGs.Sort();
+            bgBs.Sort();
+            int mid = bgRs.Count / 2;
+            bgR = bgRs[mid];
+            bgG = bgGs[mid];
+            bgB = bgBs[mid];
+        }
+
+        // 在框内采样与背景色差异最大的亮色文字像素，尽量保留原文字颜色（如绿色 ATK、橙色 SPDEF、黄色名字）
+        int bestR = 245, bestG = 248, bestB = 255;
+        long sumR = 0, sumG = 0, sumB = 0;
+        int fgCount = 0;
+
+        int inStepX = Math.Max(1, (x1 - x0) / 20);
+        int inStepY = Math.Max(1, (y1 - y0) / 10);
+        int bgLum = (bgR * 299 + bgG * 587 + bgB * 114) / 1000;
+
+        for (int y = y0; y < y1; y += inStepY)
+        {
+            int row = y * imgW * 4;
+            for (int x = x0; x < x1; x += inStepX)
+            {
+                int idx = row + x * 4;
+                byte b = bgra[idx];
+                byte g = bgra[idx + 1];
+                byte r = bgra[idx + 2];
+                int maxc = Math.Max(r, Math.Max(g, b));
+                int dist = Math.Abs(r - bgR) + Math.Abs(g - bgG) + Math.Abs(b - bgB);
+                if (maxc > 155 && dist > 110)
+                {
+                    sumR += r;
+                    sumG += g;
+                    sumB += b;
+                    fgCount++;
+                }
+            }
+        }
+
+        if (fgCount >= 3)
+        {
+            bestR = (int)(sumR / fgCount);
+            bestG = (int)(sumG / fgCount);
+            bestB = (int)(sumB / fgCount);
+        }
+
+        // 确保文字与底色有足够对比度，否则自动保底清晰白字或深黑字
+        int fgLum = (bestR * 299 + bestG * 587 + bestB * 114) / 1000;
+        if (Math.Abs(fgLum - bgLum) < 85)
+        {
+            if (bgLum > 145)
+            {
+                bestR = 24; bestG = 28; bestB = 36;
+            }
+            else
+            {
+                bestR = 242; bestG = 246; bestB = 252;
+            }
+        }
+
+        return (bgR, bgG, bgB, (byte)bestR, (byte)bestG, (byte)bestB);
+    }
+
+    private static void AddPixel(byte[] bgra, int imgW, int x, int y, List<byte> rs, List<byte> gs, List<byte> bs)
+    {
+        int idx = (y * imgW + x) * 4;
+        bs.Add(bgra[idx]);
+        gs.Add(bgra[idx + 1]);
+        rs.Add(bgra[idx + 2]);
     }
 
     public void Dispose()
