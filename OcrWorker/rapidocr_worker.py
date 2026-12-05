@@ -212,6 +212,11 @@ def read_exact(stream, n):
 
 
 def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8")
+        except Exception:
+            pass
     ocr = UltraFastProjectionOcr()
     stdin = sys.stdin.buffer
     stdout = sys.stdout

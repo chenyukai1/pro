@@ -10,10 +10,12 @@ namespace PROChineseOverlay;
 
 public partial class OverlayWindow : Window
 {
-    private static readonly FontFamily ChineseFont = new("Microsoft YaHei UI, Microsoft YaHei, SimHei");
+    private static readonly FontFamily ChineseFont = new("Microsoft YaHei UI, Microsoft YaHei, SimHei, SimSun");
 
     public bool UseAdaptiveColor { get; set; } = true;
     public double FontScale { get; set; } = 1.0;
+
+    private IReadOnlyList<OverlayLabelItem> _lastItems = Array.Empty<OverlayLabelItem>();
 
     private static readonly SolidColorBrush FallbackBgBrush = new(Color.FromArgb(228, 16, 22, 34));
     private static readonly SolidColorBrush FallbackFgBrush = new(Color.FromRgb(245, 248, 255));
@@ -54,10 +56,22 @@ public partial class OverlayWindow : Window
     }
 
     /// <summary>
+    /// 立即基于最近一次 OCR 缓存结果重新绘制（拖动字号滑块或切换配色时 0ms 生效，不等待下次 OCR）。
+    /// </summary>
+    public void RerenderLast()
+    {
+        if (_lastItems.Count > 0)
+        {
+            RenderItems(_lastItems);
+        }
+    }
+
+    /// <summary>
     /// 在浮层画布上原位绘制与原游戏底色、文字颜色及字号 1:1 融合的中文标签。
     /// </summary>
     public void RenderItems(IReadOnlyList<OverlayLabelItem> items)
     {
+        _lastItems = items;
         OverlayCanvas.Children.Clear();
         if (items.Count == 0) return;
 
@@ -72,9 +86,9 @@ public partial class OverlayWindow : Window
             double dipW = item.Width / scaleX;
             double dipH = item.Height / scaleY;
 
-            // 扣除切块上下留边后按真实英文高度 1:1 匹配中文字号，支持用户微调倍率
-            double realTextHeight = Math.Max(8.5, dipH - 4.5);
-            double fontSize = Math.Clamp(realTextHeight * 0.88 * FontScale, 8.5, 26.0);
+            // 先按 DPI 换算真实英文高度，再应用用户调节的 FontScale（范围 8~48）
+            double baseSize = Math.Max(8.5, dipH - 4.5) * 0.88;
+            double fontSize = Math.Clamp(baseSize * FontScale, 8.0, 48.0);
 
             SolidColorBrush bgBrush;
             SolidColorBrush fgBrush;
@@ -107,11 +121,23 @@ public partial class OverlayWindow : Window
                 FontWeight = FontWeights.Normal,
                 TextAlignment = TextAlignment.Left,
                 VerticalAlignment = VerticalAlignment.Center,
-                LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
-                LineHeight = Math.Max(fontSize + 1.5, dipH - 1.0),
                 IsHitTestVisible = false
             };
             TextOptions.SetTextFormattingMode(textBlock, TextFormattingMode.Display);
+
+            // 使用 Viewbox (DownOnly) 约束：字号放大超过 OCR 框时只向内缩放，不溢出覆盖相邻元素
+            double boxWidth = Math.Max(dipW + 6.0, 18.0);
+            double boxHeight = Math.Max(dipH, Math.Min(fontSize + 4.0, dipH * Math.Max(1.0, FontScale)));
+
+            var viewbox = new Viewbox
+            {
+                Stretch = Stretch.Uniform,
+                StretchDirection = StretchDirection.DownOnly,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = textBlock,
+                IsHitTestVisible = false
+            };
 
             var border = new Border
             {
@@ -120,9 +146,9 @@ public partial class OverlayWindow : Window
                 BorderThickness = borderThick,
                 CornerRadius = new CornerRadius(2),
                 Padding = new Thickness(3, 0, 3, 0),
-                MinWidth = Math.Max(dipW + 6, 16),
-                Height = Math.Max(dipH, fontSize + 2.0),
-                Child = textBlock,
+                Width = boxWidth,
+                Height = boxHeight,
+                Child = viewbox,
                 IsHitTestVisible = false
             };
 

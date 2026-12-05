@@ -20,6 +20,7 @@ public static class NativeMethods
     public const int VK_F8 = 0x77;
     public const int VK_F9 = 0x78;
     public const int VK_F10 = 0x79;
+    public const int VK_F11 = 0x7A;
 
     public const uint PW_CLIENTONLY = 0x00000001;
     public const uint PW_RENDERFULLCONTENT = 0x00000002;

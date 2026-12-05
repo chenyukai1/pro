@@ -9,6 +9,7 @@ obj/
 __pycache__/
 *.pyc
 Dictionaries/untranslated.txt
+settings.json
 dist/
 build/
 *.spec

@@ -20,12 +20,15 @@ public partial class ControlWindow : Window
     private readonly DispatcherTimer _scanTimer = new();
     private readonly DispatcherTimer _syncTimer = new();
     private readonly DispatcherTimer _hotkeyTimer = new();
+    private readonly DispatcherTimer _copiedHintTimer = new();
     private readonly string _dictionaryDir;
+    private readonly AppSettings _settings;
 
+    private bool _isInitializing = true;
     private bool _isEnabled = true;
     private bool _isBusy;
     private bool _forceNextRefresh;
-    private double _upscaleFactor = 0; // 0 = 自动（小窗 2.5x，中窗 2.0x，大窗 1.5x）
+    private double _upscaleFactor = 0;
     private IntPtr _gameHwnd = IntPtr.Zero;
     private NativeMethods.RECT _lastClientRect;
 
@@ -37,15 +40,20 @@ public partial class ControlWindow : Window
     private bool _f8Down;
     private bool _f9Down;
     private bool _f10Down;
+    private bool _f11Down;
 
     public ControlWindow()
     {
         InitializeComponent();
 
+        _settings = AppSettings.Load();
+        ApplyLoadedSettings();
+        _isInitializing = false;
+
         _dictionaryDir = Path.Combine(AppContext.BaseDirectory, "Dictionaries");
         ReloadDictionaries();
 
-        _scanTimer.Interval = TimeSpan.FromMilliseconds(50);
+        _scanTimer.Interval = TimeSpan.FromMilliseconds(_settings.IntervalMs);
         _scanTimer.Tick += ScanTimer_Tick;
 
         // 独立 60Hz 窗口位置同步定时器：不受 OCR 耗时阻塞，拖动游戏窗口时浮层零延迟紧贴跟随
@@ -53,10 +61,20 @@ public partial class ControlWindow : Window
         _syncTimer.Tick += SyncTimer_Tick;
         _syncTimer.Start();
 
+        _copiedHintTimer.Interval = TimeSpan.FromSeconds(1.8);
+        _copiedHintTimer.Tick += (_, _) =>
+        {
+            _copiedHintTimer.Stop();
+            CopiedHintText.Visibility = Visibility.Collapsed;
+        };
+
         Loaded += async (_, _) =>
         {
-            StatusText.Text = "正在初始化 RapidOCR (PP-OCRv4) 离线模型...";
-            await Task.Run(() => _ocrService.WarmupAsync());
+            if (_ocrService.Backend == OcrBackend.RapidOcrV4)
+            {
+                StatusText.Text = "正在初始化 RapidOCR (EN-v4) 离线模型...";
+                await Task.Run(() => _ocrService.WarmupAsync());
+            }
             UpdatePerfText();
             _scanTimer.Start();
         };
@@ -70,9 +88,39 @@ public partial class ControlWindow : Window
             _scanTimer.Stop();
             _syncTimer.Stop();
             _hotkeyTimer.Stop();
+            _copiedHintTimer.Stop();
+            _settings.Save();
             _ocrService.Dispose();
             _overlayWindow.Close();
         };
+    }
+
+    private void ApplyLoadedSettings()
+    {
+        _overlayWindow.FontScale = _settings.FontScale;
+        _overlayWindow.UseAdaptiveColor = _settings.UseAdaptiveColor;
+        FontScaleSlider.Value = _settings.FontScale;
+        FontScaleLabel.Text = $"{_settings.FontScale:0.0}x";
+
+        AdaptiveColorCheck.IsChecked = _settings.UseAdaptiveColor;
+        OnlyWhenFocusedCheck.IsChecked = _settings.OnlyWhenFocused;
+
+        _ocrService.Backend = string.Equals(_settings.Engine, "winrt", StringComparison.OrdinalIgnoreCase)
+            ? OcrBackend.WindowsWinRt
+            : OcrBackend.RapidOcrV4;
+        EngineBox.SelectedIndex = _ocrService.Backend == OcrBackend.WindowsWinRt ? 1 : 0;
+
+        for (int i = 0; i < IntervalBox.Items.Count; i++)
+        {
+            if (IntervalBox.Items[i] is ComboBoxItem item &&
+                item.Tag is string tag &&
+                int.TryParse(tag, out int ms) &&
+                ms == _settings.IntervalMs)
+            {
+                IntervalBox.SelectedIndex = i;
+                break;
+            }
+        }
     }
 
     private void ReloadDictionaries()
@@ -81,6 +129,7 @@ public partial class ControlWindow : Window
         _ocrService.InvalidateFrameCache();
         _forceNextRefresh = true;
         UpdatePerfText();
+        RefreshSearchResults();
     }
 
     private void UpdatePerfText()
@@ -122,7 +171,6 @@ public partial class ControlWindow : Window
                 _overlayWindow.SyncBounds(rect);
                 if (resized)
                 {
-                    // 窗口大小改变时，清空旧比例标签并立即重新识别
                     _overlayWindow.ClearLabels();
                     _ocrService.InvalidateFrameCache();
                     _forceNextRefresh = true;
@@ -166,7 +214,6 @@ public partial class ControlWindow : Window
             if (_isInGameDragging)
             {
                 _isInGameDragging = false;
-                // 松开左键瞬间立即强制刷新，在新位置贴出中文
                 _ocrService.InvalidateFrameCache();
                 _forceNextRefresh = true;
             }
@@ -207,7 +254,6 @@ public partial class ControlWindow : Window
                 return;
             }
 
-            // 如果勾选了“仅游戏在前台时显示”，当用户切去浏览器/桌面时自动隐藏浮层
             if (OnlyWhenFocusedCheck.IsChecked == true)
             {
                 var fg = NativeMethods.GetForegroundWindow();
@@ -261,6 +307,7 @@ public partial class ControlWindow : Window
             _ocrService.InvalidateFrameCache();
             _forceNextRefresh = true;
         });
+        CheckHotkey(NativeMethods.VK_F11, ref _f11Down, ActivateAndFocusSearch);
     }
 
     private static void CheckHotkey(int vk, ref bool wasDown, Action onPress)
@@ -274,6 +321,110 @@ public partial class ControlWindow : Window
         else if (!isDown)
         {
             wasDown = false;
+        }
+    }
+
+    private void ActivateAndFocusSearch()
+    {
+        if (BodyPanel.Visibility != Visibility.Visible)
+        {
+            BodyPanel.Visibility = Visibility.Visible;
+            CollapseButton.Content = "—";
+        }
+        Activate();
+        SearchBox.Focus();
+        SearchBox.SelectAll();
+    }
+
+    private void RefreshSearchResults()
+    {
+        var query = SearchBox.Text;
+        SearchPlaceholder.Visibility = string.IsNullOrEmpty(query) ? Visibility.Visible : Visibility.Collapsed;
+
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            SearchResultsList.ItemsSource = null;
+            SearchResultsList.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var hits = _engine.SearchChinese(query, 20);
+        SearchResultsList.ItemsSource = hits;
+        SearchResultsList.Visibility = hits.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (hits.Count > 0)
+        {
+            SearchResultsList.SelectedIndex = 0;
+        }
+    }
+
+    private void CopyHitToClipboard(SearchHit hit)
+    {
+        try
+        {
+            Clipboard.SetText(hit.English);
+            CopiedHintText.Text = $"✓ 已复制: {hit.English}";
+            CopiedHintText.Visibility = Visibility.Visible;
+            _copiedHintTimer.Stop();
+            _copiedHintTimer.Start();
+        }
+        catch
+        {
+            // 忽略剪贴板被其他程序短暂锁定的情况
+        }
+    }
+
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        RefreshSearchResults();
+    }
+
+    private void SearchBox_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            if (SearchResultsList.SelectedItem is SearchHit selected)
+            {
+                CopyHitToClipboard(selected);
+                e.Handled = true;
+            }
+            else if (SearchResultsList.Items.Count > 0 && SearchResultsList.Items[0] is SearchHit first)
+            {
+                CopyHitToClipboard(first);
+                e.Handled = true;
+            }
+        }
+        else if (e.Key == Key.Down && SearchResultsList.Items.Count > 0)
+        {
+            SearchResultsList.Focus();
+            SearchResultsList.SelectedIndex = Math.Min(SearchResultsList.SelectedIndex + 1, SearchResultsList.Items.Count - 1);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            SearchBox.Clear();
+            e.Handled = true;
+        }
+    }
+
+    private void SearchResultsList_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (SearchResultsList.SelectedItem is SearchHit hit)
+        {
+            CopyHitToClipboard(hit);
+        }
+    }
+
+    private void SearchResultsList_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && SearchResultsList.SelectedItem is SearchHit hit)
+        {
+            CopyHitToClipboard(hit);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            SearchBox.Focus();
+            e.Handled = true;
         }
     }
 
@@ -326,28 +477,63 @@ public partial class ControlWindow : Window
 
     private void IntervalBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_isInitializing) return;
         if (IntervalBox.SelectedItem is ComboBoxItem item &&
             item.Tag is string tag &&
             int.TryParse(tag, out int ms))
         {
             _scanTimer.Interval = TimeSpan.FromMilliseconds(ms);
+            _settings.IntervalMs = ms;
+            _settings.Save();
         }
     }
 
     private async void EngineBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_isInitializing) return;
         if (EngineBox.SelectedItem is ComboBoxItem item && item.Tag is string tag)
         {
             _ocrService.Backend = tag == "winrt" ? OcrBackend.WindowsWinRt : OcrBackend.RapidOcrV4;
+            _settings.Engine = tag;
+            _settings.Save();
             _ocrService.InvalidateFrameCache();
             _forceNextRefresh = true;
             if (_ocrService.Backend == OcrBackend.RapidOcrV4)
             {
-                StatusText.Text = "正在切换到 RapidOCR (PP-OCRv4)...";
+                StatusText.Text = "正在切换到 RapidOCR (EN-v4)...";
                 await Task.Run(() => _ocrService.WarmupAsync());
             }
             UpdatePerfText();
         }
+    }
+
+    private void FontScaleSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_isInitializing) return;
+        double scale = Math.Round(e.NewValue, 1);
+        FontScaleLabel.Text = $"{scale:0.0}x";
+        _overlayWindow.FontScale = scale;
+        // 立即基于最近一次 OCR 缓存结果重绘（0ms，不等待下次 OCR）
+        _overlayWindow.RerenderLast();
+        _settings.FontScale = scale;
+        _settings.Save();
+    }
+
+    private void AdaptiveColorCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_isInitializing) return;
+        bool useAdaptive = AdaptiveColorCheck.IsChecked == true;
+        _overlayWindow.UseAdaptiveColor = useAdaptive;
+        _overlayWindow.RerenderLast();
+        _settings.UseAdaptiveColor = useAdaptive;
+        _settings.Save();
+    }
+
+    private void OnlyWhenFocusedCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_isInitializing) return;
+        _settings.OnlyWhenFocused = OnlyWhenFocusedCheck.IsChecked == true;
+        _settings.Save();
     }
 
     private void OpenDictButton_Click(object sender, RoutedEventArgs e)
@@ -381,24 +567,5 @@ public partial class ControlWindow : Window
             BodyPanel.Visibility = Visibility.Visible;
             CollapseButton.Content = "—";
         }
-    }
-
-    private void FontScaleBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (FontScaleBox.SelectedItem is ComboBoxItem item &&
-            item.Tag is string tag &&
-            double.TryParse(tag, CultureInfo.InvariantCulture, out double scale))
-        {
-            _overlayWindow.FontScale = scale;
-            _ocrService.InvalidateFrameCache();
-            _forceNextRefresh = true;
-        }
-    }
-
-    private void AdaptiveColorCheck_Changed(object sender, RoutedEventArgs e)
-    {
-        _overlayWindow.UseAdaptiveColor = AdaptiveColorCheck.IsChecked == true;
-        _ocrService.InvalidateFrameCache();
-        _forceNextRefresh = true;
     }
 }

@@ -16,6 +16,11 @@ public sealed class PatternRule
     public bool IgnoreCase { get; set; } = true;
 }
 
+public sealed record SearchHit(string Domain, string Chinese, string English)
+{
+    public string DisplayText => $"[{Domain}] {Chinese} → {English}";
+}
+
 public sealed class DictionaryStats
 {
     public int Menus { get; init; }
@@ -46,6 +51,7 @@ public sealed class TranslationEngine
     private Dictionary<string, string> _exactTerms = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, string> _noSpaceMenus = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, string> _noSpaceTerms = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, List<(string English, string Domain)>> _reverseIndex = new(StringComparer.OrdinalIgnoreCase);
     private List<(string LowerKey, string Value)> _fuzzyCandidates = new();
     private List<(Regex Regex, string Replacement)> _compiledPatterns = new();
     private Regex? _termBoundaryRegex;
@@ -162,10 +168,18 @@ public sealed class TranslationEngine
                 fuzzyCandidates.Add((kv.Key.ToLowerInvariant(), kv.Value));
         }
 
+        var reverseIndex = new Dictionary<string, List<(string English, string Domain)>>(StringComparer.OrdinalIgnoreCase);
+        AddToReverseIndex(pokemon, "pokemon", reverseIndex);
+        AddToReverseIndex(moves, "moves", reverseIndex);
+        AddToReverseIndex(items, "items", reverseIndex);
+        AddToReverseIndex(abilities, "abilities", reverseIndex);
+        AddToReverseIndex(menus, "menus", reverseIndex);
+
         _exactMenus = menus;
         _exactTerms = terms;
         _noSpaceMenus = noSpaceMenus;
         _noSpaceTerms = noSpaceTerms;
+        _reverseIndex = reverseIndex;
         _fuzzyCandidates = fuzzyCandidates;
         _compiledPatterns = compiledPatterns;
         _termBoundaryRegex = boundaryRegex;
@@ -183,6 +197,69 @@ public sealed class TranslationEngine
             Patterns = compiledPatterns.Count
         };
         return Stats;
+    }
+
+    public IReadOnlyList<SearchHit> SearchChinese(string? query, int maxResults = 20)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+            return Array.Empty<SearchHit>();
+
+        var q = query.Trim();
+        var startsWithHits = new List<SearchHit>();
+        var containsHits = new List<SearchHit>();
+
+        foreach (var kv in _reverseIndex)
+        {
+            var zh = kv.Key;
+            if (zh.StartsWith(q, StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var (en, domain) in kv.Value)
+                    startsWithHits.Add(new SearchHit(domain, zh, en));
+            }
+            else if (zh.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var (en, domain) in kv.Value)
+                    containsHits.Add(new SearchHit(domain, zh, en));
+            }
+        }
+
+        startsWithHits.Sort((a, b) => a.Chinese.Length.CompareTo(b.Chinese.Length));
+        containsHits.Sort((a, b) => a.Chinese.Length.CompareTo(b.Chinese.Length));
+
+        var results = new List<SearchHit>(Math.Min(maxResults, startsWithHits.Count + containsHits.Count));
+        foreach (var hit in startsWithHits)
+        {
+            if (results.Count >= maxResults) return results;
+            results.Add(hit);
+        }
+        foreach (var hit in containsHits)
+        {
+            if (results.Count >= maxResults) return results;
+            results.Add(hit);
+        }
+        return results;
+    }
+
+    private static void AddToReverseIndex(
+        Dictionary<string, string> source,
+        string domain,
+        Dictionary<string, List<(string English, string Domain)>> target)
+    {
+        foreach (var kv in source)
+        {
+            var en = kv.Key?.Trim();
+            var zh = kv.Value?.Trim();
+            if (string.IsNullOrEmpty(en) || string.IsNullOrEmpty(zh)) continue;
+            if (!target.TryGetValue(zh, out var list))
+            {
+                list = new List<(string, string)>();
+                target[zh] = list;
+            }
+            if (!list.Any(x => string.Equals(x.English, en, StringComparison.OrdinalIgnoreCase) && x.Domain == domain))
+            {
+                list.Add((en, domain));
+            }
+        }
     }
 
     public bool TryTranslate(string? input, out string translated)
@@ -409,7 +486,7 @@ public sealed class TranslationEngine
         if (!File.Exists(path)) return;
         try
         {
-            var map = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path), JsonOptions);
+            var map = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path, Encoding.UTF8), JsonOptions);
             if (map == null) return;
             foreach (var kv in map)
             {
@@ -430,7 +507,7 @@ public sealed class TranslationEngine
         if (!File.Exists(path)) return;
         try
         {
-            var list = JsonSerializer.Deserialize<List<PatternRule>>(File.ReadAllText(path), JsonOptions);
+            var list = JsonSerializer.Deserialize<List<PatternRule>>(File.ReadAllText(path, Encoding.UTF8), JsonOptions);
             if (list == null) return;
             foreach (var rule in list)
             {
